@@ -1,0 +1,34 @@
+package app.auralis
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class LogicTest {
+    @Test fun largeArtIsDownsampled() { assertEquals(16, Logic.sampleSize(3000, 3000, 168)); assertEquals(1, Logic.sampleSize(100, 100, 168)) }
+    @Test fun badSizeIsSafe() { assertEquals(1, Logic.sampleSize(-1, -1, 168)) }
+    @Test fun changedFileGetsNewKey() { assertEquals(false, Logic.fileName("a|1") == Logic.fileName("a|2")) }
+    @Test fun sleepRemaining() {
+        assertEquals("スリープタイマー作動中：あと30分で停止", Logic.sleepLabel(1_799_000, false))
+        assertEquals("スリープタイマー作動中：あと1分未満で停止", Logic.sleepLabel(500, false))
+        assertEquals("スリープタイマー：OFF", Logic.sleepLabel(-5, false))
+        assertEquals("スリープタイマーで再生を停止しました", Logic.sleepLabel(-5, true))
+    }
+    @Test fun mediaResumptionRestoresQueueIndexAndPosition() {
+        assertEquals(Logic.ResumeState(listOf("10", "20"), 1, 1234), Logic.resumeState("10,20", 1, 1234))
+        assertEquals(Logic.ResumeState(listOf("10", "20"), 0, 0), Logic.resumeState("10,, 20,", -4, -1))
+        assertEquals(null, Logic.resumeState(" , , ", 0, 10))
+    }
+    @Test fun audioPermissionNameIsApiAware() {
+        assertEquals("android.permission.READ_EXTERNAL_STORAGE", Logic.audioReadPermissionName(28))
+        assertEquals("android.permission.READ_EXTERNAL_STORAGE", Logic.audioReadPermissionName(32))
+        assertEquals("android.permission.READ_MEDIA_AUDIO", Logic.audioReadPermissionName(33))
+    }
+    @Test fun capNeverExceedsMax() { assertEquals(7, Logic.cap(15, 50)); assertEquals(15, Logic.cap(15, 200)) }
+    @Test fun dimOnlyWhenSet() {
+        assertEquals(1f, Logic.dim(0, 999_999), 0f); assertEquals(1f, Logic.dim(1, 60_000), 0f); assertEquals(0.5f, Logic.dim(1, 180_000), 0f)
+    }
+    @Test fun dopAlternates() { assertEquals(5.toByte(), Logic.dopMarker(0)); assertEquals((-6).toByte(), Logic.dopMarker(1)) }
+    @Test fun oldProfileStillLoads() { assertEquals(6, Logic.profile("true,1,2,3,4,5")!!.first.size) }
+    @Test fun peqProfileLoads() { assertEquals(9, Logic.profile("true,0,0,0,0,0,true,100,0,10,1000,0,10,8000,0,10")!!.second.size) }
+    @Test fun offloadLabel() { assertEquals("Android AudioTrack / Offload", Logic.backend(true, null)) }
+}

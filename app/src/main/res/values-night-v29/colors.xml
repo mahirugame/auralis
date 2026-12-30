@@ -1,0 +1,9 @@
+<resources>
+  <!-- 暗い通知用(通知が暗くなるのはAndroid 10以降) -->
+  <color name="notif_on">#FFB454</color>
+  <color name="notif_on_bg">#59431A</color>
+  <color name="notif_off">#9AA4B5</color>
+  <color name="notif_icon">#E8ECF2</color>
+  <color name="notif_track">#40FFFFFF</color>
+  <color name="notif_play_icon">#2A1800</color>
+</resources>

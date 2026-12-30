@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 開いた時の通知。RemoteViewsで使える部品だけで作る -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+    <ImageView android:id="@+id/art" android:layout_width="56dp" android:layout_height="56dp" android:src="@drawable/notif_no_art" android:contentDescription="@null"/>
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:orientation="vertical">
+      <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" android:maxLines="1" android:ellipsize="end"/>
+      <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info" android:maxLines="1" android:ellipsize="end"/>
+    </LinearLayout>
+  </LinearLayout>
+  <FrameLayout android:layout_width="match_parent" android:layout_height="28dp" android:layout_marginTop="2dp">
+    <ProgressBar android:id="@+id/bar" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="6dp" android:minHeight="0dp" android:padding="0dp" android:progressDrawable="@drawable/notif_progress" android:max="1000" android:layout_gravity="center_vertical"/>
+    <!-- 再生バーを押した所へ移動するための透明な区切り -->
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:layoutDirection="ltr" android:importantForAccessibility="noHideDescendants">
+      <FrameLayout android:id="@+id/seek0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek3" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek4" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek5" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek6" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek7" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek8" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek9" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek10" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek11" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek12" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek13" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek14" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek15" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek16" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek17" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek18" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+      <FrameLayout android:id="@+id/seek19" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
+    </LinearLayout>
+  </FrameLayout>
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+    <Chronometer android:id="@+id/elapsed" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:textAppearance="@style/TextAppearance.Compat.Notification.Info"/>
+    <Chronometer android:id="@+id/left" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info"/>
+  </LinearLayout>
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+    <ImageButton android:id="@+id/shuffle" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_shuffle_off" android:scaleType="center" android:contentDescription="ランダム再生"/>
+    <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+    <ImageButton android:id="@+id/prev" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_prev" android:scaleType="center" android:contentDescription="前へ"/>
+    <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+    <ImageButton android:id="@+id/play" android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/notif_play_bg" android:src="@drawable/ic_notif_play" android:scaleType="center" android:contentDescription="再生"/>
+    <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+    <ImageButton android:id="@+id/next" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_next" android:scaleType="center" android:contentDescription="次へ"/>
+    <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
+    <ImageButton android:id="@+id/repeat" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_repeat_off" android:scaleType="center" android:contentDescription="リピート"/>
+  </LinearLayout>
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
+    <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_notif_queue" android:contentDescription="@null"/>
+    <TextView android:id="@+id/next_label" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:textAppearance="@style/TextAppearance.Compat.Notification.Info" android:maxLines="1"/>
+    <TextView android:id="@+id/next_title" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" android:textSize="13sp" android:maxLines="1" android:ellipsize="end"/>
+  </LinearLayout>
+</LinearLayout>

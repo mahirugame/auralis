@@ -1,0 +1,9 @@
+<resources>
+  <!-- 通知の色。明るい通知用 -->
+  <color name="notif_on">#8A5100</color>
+  <color name="notif_on_bg">#FFE0B5</color>
+  <color name="notif_off">#6B7280</color>
+  <color name="notif_icon">#1C2026</color>
+  <color name="notif_track">#33000000</color>
+  <color name="notif_play_icon">#FFFFFF</color>
+</resources>

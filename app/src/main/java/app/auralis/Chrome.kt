@@ -1,0 +1,130 @@
+package app.auralis
+
+import android.content.Context
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+
+/** 音源→処理→出力 を1秒ごとに読み直す。取得できない値は「-」 */
+@Composable
+private fun signal(): Triple<String, String, String> {
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    fun read(): Triple<String, String, String> {
+        val dsp = listOf("eqOn" to "GEQ", "peqOn" to "PEQ", "rg" to "ReplayGain").filter { p.getBoolean(it.first, false) }
+            .joinToString(" + ") { it.second }
+        val usb = p.getBoolean("usb", false) && p.getBoolean("usbActive", false)
+        val applied = if (usb) listOfNotNull("EQなし", "ReplayGain".takeIf { p.getBoolean("rg", false) },
+            "アプリ音量${p.getInt("usbDb", -30)}dB").joinToString("・") else ""
+        return Triple(p.getString("src", "-")!!.removePrefix("audio/"),
+            if (usb) applied else if (p.getBoolean("direct", false)) "EQなし" else dsp.ifEmpty { "DSPなし" },
+            if (usb) p.getString("usbState", "-")!! else p.getString("backendNow", "-")!!)
+    }
+    var value by remember { mutableStateOf(read()) }
+    LaunchedEffect(Unit) { while (true) { value = read(); delay(1000) } }
+    return value
+}
+
+@Composable
+fun TopHeader(ext: String = "") {
+    val s = signal()
+    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Auralis", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.primary)
+        if (ext.isNotEmpty()) Text(ext, Modifier.padding(end = 6.dp), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.secondary)
+        Surface(shape = MaterialTheme.shapes.small, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+            Text(s.first, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+@Composable
+fun SignalPath() {
+    val s = signal()
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    // signal()の毎秒の更新で再描画される
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+    val usb = remember(tick) { p.getBoolean("usb", false) && p.getBoolean("usbActive", false) }
+    val device = remember(tick) { if (usb) p.getString("usbName", null) ?: "USB DAC（名称取得不可）" else routedDevice(ctx) }
+    Panel {
+        Text(if (usb) "USB直接出力" else "通常出力（Android経由）", color = if (usb) StatusColors.success else MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.titleSmall)
+        Text(device, style = MaterialTheme.typography.titleMedium)
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            listOf(Triple("音源", p.getInt("srcRate", 0), p.getInt("srcBits", 0)),
+                Triple(if (usb) "DACへの設定" else "Androidへの要求", p.getInt(if (usb) "usbRate" else "outRate", 0), p.getInt(if (usb) "usbBits" else "outBits", 0))
+            ).forEach { (label, rate, bits) ->
+                Column(Modifier.weight(1f)) {
+                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Logic.hz(rate), style = MaterialTheme.typography.titleLarge)
+                    Text(Logic.bits(bits) + if (usb && label != "音源") "枠" else "")
+                }
+            }
+        }
+        Text("形式: ${s.first}\n処理: ${s.second}\n機器の実出力レート・BTコーデック: 取得不可", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Android 13以降はシステムが返す出力先。それ以前は推測しない */
+private fun routedDevice(ctx: Context): String {
+    if (android.os.Build.VERSION.SDK_INT < 33) return "出力先: 取得不可（Android 13以降で表示）"
+    val am = ctx.getSystemService(android.media.AudioManager::class.java)
+    val types = am.getAudioDevicesForAttributes(android.media.AudioAttributes.Builder()
+        .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()).map { it.type }
+    val names = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in types }.map { d ->
+        val kind = when (d.type) { 2 -> "本体スピーカー"; 3, 4 -> "有線"; 8, 26, 27 -> "Bluetooth"; 11, 12, 22 -> "USB"; else -> "その他" }
+        "$kind: ${d.productName}"
+    }.distinct()
+    return names.joinToString().ifEmpty { "出力先: 取得不可" }
+}
+
+/** 常に出ている再生バー。曲名をタップで再生画面 */
+@Composable
+fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
+    val song = vm.songs.firstOrNull { it.id == vm.playingId }
+    var playing by remember { mutableStateOf(false) }
+    var progress by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(vm.player) {
+        while (true) {
+            vm.player?.let { playing = it.playWhenReady && it.playbackState != 4
+                progress = if (it.duration > 0) (it.currentPosition.toFloat() / it.duration).coerceIn(0f, 1f) else 0f }
+            delay(400)
+        }
+    }
+    val p = LocalContext.current.getSharedPreferences("state", Context.MODE_PRIVATE)
+    var lift by remember { mutableFloatStateOf(p.getFloat("miniY", 0f)) }
+    Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, lift.toInt()) }
+        .swipe(up = { vm.showPlayer = true }, down = { lift = 0f; p.edit().remove("miniY").apply() },
+            left = { vm.player?.seekToNext() }, right = { vm.player?.seekToPrevious() })
+        .pointerInput(Unit) { detectDragGesturesAfterLongPress(onDragEnd = { p.edit().putFloat("miniY", lift).apply() }) { change, d ->
+            change.consume(); lift = (lift + d.y).coerceIn(-420.dp.toPx(), 0f) } }) {
+    Panel {
+        LinearProgressIndicator({ progress }, Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth().clickable { vm.showPlayer = true }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            ArtworkImage(vm.playingId, song?.stamp ?: "", 52.dp)
+            Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                Text(song?.title ?: vm.playingTitle ?: "再生中の曲はありません", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(song?.artist ?: "タップで再生画面", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            TextButton({ vm.player?.seekToPrevious() }) { Text("⏮\uFE0E 前へ") }
+            Button({ vm.player?.toggle() }) { Text(if (playing) "⏸\uFE0E 一時停止" else "▶\uFE0E 再生") }
+            TextButton({ vm.player?.seekToNext() }) { Text("次へ ⏭\uFE0E") }
+            TextButton(expand) { Text("詳細 ▴") }
+        }
+    }
+    }
+}

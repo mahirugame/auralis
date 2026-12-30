@@ -1,0 +1,103 @@
+package app.auralis
+
+import android.app.PendingIntent
+import android.content.*
+import android.content.pm.PackageInfo
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import org.json.JSONArray
+import rikka.shizuku.Shizuku
+import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.security.MessageDigest
+
+/** 更新元はGitHub Releasesだけ */
+object Updater {
+    class Found(val url: String, val sha256: String?, val tag: String, val name: String)
+
+    private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
+        connectTimeout = 15000; readTimeout = 60000
+        setRequestProperty("User-Agent", "Auralis")
+        if (responseCode != 200) throw IOException(if (responseCode == 404) "公開されたリリースがありません" else "HTTP $responseCode")
+    }.inputStream
+
+    fun check(ctx: Context, beta: Boolean): Found? {
+        val releases = JSONArray(open(Release.API).bufferedReader().use { it.readText() })
+        val installed = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
+        var best: Found? = null
+        for (i in 0 until releases.length()) {
+            val r = releases.getJSONObject(i)
+            if (r.optBoolean("draft") || r.optBoolean("prerelease") && !beta) continue
+            val tag = r.getString("tag_name")
+            if (!Logic.isNewer(tag, best?.tag ?: installed)) continue
+            val assets = r.getJSONArray("assets")
+            for (j in 0 until assets.length()) {
+                val a = assets.getJSONObject(j)
+                val url = a.getString("browser_download_url")
+                if (!a.getString("name").endsWith(".apk") || !url.startsWith("${Release.WEB}/releases/download/")) continue
+                best = Found(url, a.optString("digest").removePrefix("sha256:").takeIf { it.length == 64 }, tag, a.getString("name"))
+                break
+            }
+        }
+        return best
+    }
+
+    /** ハッシュ、applicationId、versionCode、署名がすべて合うAPKだけを返す */
+    fun download(ctx: Context, found: Found): File {
+        val file = File(ctx.cacheDir, "update.apk")
+        try {
+            val digest = MessageDigest.getInstance("SHA-256")
+            open(found.url).use { input -> file.outputStream().use { out ->
+                val buffer = ByteArray(65536)
+                while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n); out.write(buffer, 0, n) }
+            } }
+            if (found.sha256 != null && !found.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, true))
+                throw IOException("SHA-256が一致しません")
+            @Suppress("DEPRECATION") val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+            val new = ctx.packageManager.getPackageArchiveInfo(file.path, flags) ?: throw IOException("APKとして読めません")
+            val old = ctx.packageManager.getPackageInfo(ctx.packageName, flags)
+            if (new.packageName != ctx.packageName) throw IOException("別のアプリのAPKです")
+            if (new.longVersionCode <= old.longVersionCode) throw IOException("versionCodeが新しくありません")
+            if (signers(old).isEmpty() || signers(old) != signers(new)) throw IOException("署名が一致しません")
+        } catch (e: Exception) { file.delete(); throw e }
+        return file
+    }
+    @Suppress("DEPRECATION")
+    private fun signers(p: PackageInfo) = (p.signingInfo?.apkContentsSigners ?: p.signatures).orEmpty().map { it.toCharsString() }.toSet()
+
+    /** Shizukuが許可済みなら使い、無ければ標準の確認画面を出す。署名が違えばAndroidが拒否する */
+    fun install(ctx: Context, file: File): String = runCatching {
+        if (runCatching { Shizuku.pingBinder() && Shizuku.checkSelfPermission() == 0 }.getOrDefault(false)) {
+            val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+            m.isAccessible = true
+            val proc = m.invoke(null, arrayOf("pm", "install", "-r", "-S", "${file.length()}"), null, null) as Process
+            proc.outputStream.use { out -> file.inputStream().use { it.copyTo(out) } }
+            val text = proc.inputStream.bufferedReader().readText()
+            "Shizuku: $text (終了コード ${proc.waitFor()})"
+        } else {
+            val installer = ctx.packageManager.packageInstaller
+            val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+                .apply { setAppPackageName(ctx.packageName) })
+            installer.openSession(id).use { s ->
+                s.openWrite("base.apk", 0, file.length()).use { out -> file.inputStream().use { it.copyTo(out) }; s.fsync(out) }
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+                s.commit(PendingIntent.getBroadcast(ctx, id, Intent(ctx, InstallReceiver::class.java), flags).intentSender)
+            }
+            "インストールの確認画面を開きます"
+        }
+    }.getOrElse { "インストール失敗: ${it.message}" }
+}
+
+class InstallReceiver : BroadcastReceiver() {
+    @Suppress("DEPRECATION")
+    override fun onReceive(c: Context, i: Intent) {
+        val status = i.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION)
+            i.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)?.let { c.startActivity(it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        else Toast.makeText(c, if (status == 0) "更新しました" else "更新失敗: ${i.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)}", Toast.LENGTH_LONG).show()
+    }
+}

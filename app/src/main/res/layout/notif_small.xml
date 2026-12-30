@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 閉じた時の通知。高さは48dpまで -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
+  <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+    <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" android:maxLines="1" android:ellipsize="end"/>
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+      <Chronometer android:id="@+id/elapsed" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:textAppearance="@style/TextAppearance.Compat.Notification.Info"/>
+      <Chronometer android:id="@+id/left" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info"/>
+    </LinearLayout>
+    <ProgressBar android:id="@+id/bar" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="4dp" android:minHeight="0dp" android:padding="0dp" android:progressDrawable="@drawable/notif_progress" android:max="1000" android:layout_marginTop="2dp"/>
+  </LinearLayout>
+  <ImageButton android:id="@+id/play" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_play_bg" android:src="@drawable/ic_notif_play" android:scaleType="center" android:contentDescription="再生" android:layout_marginStart="12dp"/>
+  <ImageButton android:id="@+id/next" android:layout_width="40dp" android:layout_height="40dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_next" android:scaleType="center" android:contentDescription="次へ" android:layout_marginStart="4dp"/>
+</LinearLayout>

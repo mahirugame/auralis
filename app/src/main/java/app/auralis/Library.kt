@@ -1,0 +1,360 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package app.auralis
+
+import android.app.admin.*
+import android.content.*
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import android.media.AudioManager
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
+import rikka.shizuku.Shizuku
+import kotlinx.coroutines.*
+
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, toggleTheme: () -> Unit) {
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    var tab by vm::tab
+    var menu by remember { mutableStateOf<Song?>(null) }
+    var version by remember { mutableIntStateOf(0) }
+    fun ids(k: String) = p.getString(k, "")!!.split(",").filter { it.isNotEmpty() }
+    fun put(k: String, v: List<String>) { p.edit().putString(k, v.joinToString(",")).apply(); version++ }
+    val byId = vm.songs.associateBy { it.id }
+    fun pick(k: String) = ids(k).mapNotNull { byId[it] }
+
+    var adding by remember { mutableStateOf<List<String>?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    val holder = rememberSaveableStateHolder()
+    val fade = remember { androidx.compose.animation.core.Animatable(1f) }
+    LaunchedEffect(tab) { fade.snapTo(0f); fade.animateTo(1f, androidx.compose.animation.core.tween(280)) }
+    Column(Modifier.graphicsLayer { alpha = fade.value; translationY = (1f - fade.value) * 40f }) {
+        holder.SaveableStateProvider(tab) {
+            @Suppress("UNUSED_VARIABLE") val refresh = version
+            when (tab) {
+                "アルバム", "アーティスト" -> GroupList(shown, tab == "アルバム") { n ->
+                    search(""); tab = (if (tab == "アルバム") "al=" else "ar=") + n
+                }
+                "フォルダ" -> FolderList(shown) { tab = "dir=" + it }
+                "ブラウズ" -> BrowseScreen(vm)
+                "リスト" -> LazyColumn {
+                    items(p.all.keys.filter { it.startsWith("pl:") }.sorted()) { k ->
+                        ListItem({ Text(k.drop(3)) }, Modifier.combinedClickable(
+                            onLongClick = { deleting = k }) { tab = k },
+                            supportingContent = { Text("長押しで削除") })
+                    }
+                }
+                "就寝" -> Night(vm)
+                "設定" -> Settings(p, toggleTheme, vm)
+                else -> {
+                    val list = when {
+                        tab == "曲" -> shown
+                        tab == "ロスレス" -> shown.filter { vm.formats[it.id]?.lossless == true }
+                        tab == "ハイレゾ" -> shown.filter { vm.formats[it.id]?.hiRes == true }
+                        tab == "お気に入り" -> pick("fav")
+                        tab == "履歴" -> pick("history")
+                        tab == "キュー" -> vm.player?.let { pl -> (0 until pl.mediaItemCount).map { pl.getMediaItemAt(it).let { m -> byId[m.mediaId] ?: Song(m.mediaId, m.mediaMetadata.title?.toString() ?: "不明", "") } } }.orEmpty()
+                        tab.startsWith("dir=") -> vm.songs.filter { it.folder == tab.drop(4) }
+                        tab.startsWith("al=") -> vm.songs.filter { it.album == tab.drop(3) }
+                        tab.startsWith("ar=") -> vm.songs.filter { it.artist == tab.drop(3) }
+                        else -> pick(tab)
+                    }
+                    val seen = HashMap<String, Int>()
+                    val keys = list.map { "${it.id}#${seen.merge(it.id, 1, Int::plus)}" }
+                    fun flip(id: String) { vm.selected = if (id in vm.selected) vm.selected - id else vm.selected + id }
+                    Column {
+                        if (tab.startsWith("al=") || tab.startsWith("ar=")) GroupHeader(vm, tab.drop(3), list)
+                        if (tab.startsWith("dir=")) GroupHeader(vm, Logic.folderLabel(tab.drop(4)), list)
+                        if ((tab == "ロスレス" || tab == "ハイレゾ") && vm.scanning.isNotEmpty()) Text(vm.scanning)
+                        val listState = rememberLazyListState()
+                        val indexed = list.size > 20 && (tab == "曲" || tab == "ロスレス" || tab == "ハイレゾ" || tab.startsWith("al=") || tab.startsWith("ar="))
+                        Row(Modifier.weight(1f)) {
+                        LazyColumn(Modifier.weight(1f), state = listState) {
+                            itemsIndexed(list, key = { i, _ -> keys[i] }) { i, s ->
+                                val picked = s.id in vm.selected
+                                ListItem({ Text(s.title) }, Modifier.animateItem().combinedClickable(onLongClick = { flip(s.id) }) {
+                                    if (vm.selected.isEmpty()) vm.play(list, i) else flip(s.id) },
+                                    supportingContent = { Row { QualityBadge(vm.formats[s.id]); Text(s.artist, maxLines = 1) } },
+                                    leadingContent = { ArtworkImage(s.id, s.stamp, 56.dp) },
+                                    trailingContent = { Column(horizontalAlignment = androidx.compose.ui.Alignment.End) {
+                                        Text(s.ext, style = MaterialTheme.typography.labelSmall)
+                                        if (tab == "キュー") TextButton({ vm.player?.removeMediaItem(i); version++ }) { Text("✕削除") }
+                                        if (vm.selected.isEmpty()) TextButton({ menu = s }) { Text("⋮") }
+                                        else Checkbox(picked, { flip(s.id) })
+                                    } },
+                                    colors = ListItemDefaults.colors(containerColor =
+                                        if (picked) MaterialTheme.colorScheme.secondaryContainer
+                                        else if (s.id == vm.playingId) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceContainerLow))
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
+                        }
+                        if (indexed) IndexBar(list.map { it.title }, listState)
+                        }
+                        if (vm.selected.isNotEmpty()) SelectionBar(vm, list, p, { adding = it }) { version++ }
+                    }
+                }
+            }
+        }
+    }
+    deleting?.let { k ->
+        AlertDialog({ deleting = null }, title = { Text("「${k.drop(3)}」を削除しますか") },
+            confirmButton = { TextButton({ p.edit().remove(k).apply(); version++; deleting = null }) { Text("削除") } },
+            dismissButton = { TextButton({ deleting = null }) { Text("やめる") } })
+    }
+    adding?.let { ids -> PlaylistPicker(ids, p) { adding = null; version++; vm.selected = emptySet() } }
+    menu?.let { s ->
+        AlertDialog({ menu = null }, confirmButton = { TextButton({ menu = null }) { Text("閉じる") } },
+            title = { Text(s.title) }, text = {
+                Column {
+                    val fav = s.id in ids("fav")
+                    Button({ put("fav", if (fav) ids("fav") - s.id else ids("fav") + s.id); menu = null }) { Text(if (fav) "お気に入り解除" else "お気に入り") }
+                    Button({ vm.player?.addMediaItem(mediaItem(s.id)); toast(ctx, "キューに追加しました"); menu = null }) { Text("キューに追加") }
+                    if (tab.startsWith("pl:")) Row {
+                        fun move(step: Int) {
+                            val now = ids(tab).toMutableList(); val i = now.indexOf(s.id); val j = i + step
+                            if (i >= 0 && j in now.indices) { now[i] = now[j]; now[j] = s.id; put(tab, now) }
+                        }
+                        TextButton({ move(-1) }) { Text("上へ") }
+                        TextButton({ move(1) }) { Text("下へ") }
+                    }
+                    if (tab.startsWith("pl:")) Button({ put(tab, ids(tab) - s.id); menu = null }) { Text("リストから外す") }
+                    Button({ vm.play(listOf(s), 0); menu = null }) { Text("今すぐ再生") }
+                    Button({ vm.playNext(listOf(s.id)); toast(ctx, "次に再生します"); menu = null; version++ }) { Text("次に再生") }
+                    Button({ adding = listOf(s.id); menu = null }) { Text("プレイリストに追加") }
+                }
+            })
+    }
+}
+
+@Composable
+private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainViewModel) {
+    val ctx = LocalContext.current
+    var n by remember { mutableIntStateOf(0) }
+    fun flip(k: String) { p.edit().putBoolean(k, !p.getBoolean(k, false)).apply(); n++ }
+    val scroll = rememberScrollState()
+    run {
+        Column(Modifier.verticalScroll(scroll)) {
+            @Suppress("UNUSED_VARIABLE") val redraw = n
+            Text("Auralis ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName}", color = StatusColors.info)
+            var diag by remember { mutableStateOf("") }
+            var note by remember { mutableStateOf("") }
+            val scope = rememberCoroutineScope()
+            Group("安全と検証状況") { SafetyPanel() }
+            Group("ご意見・不具合報告") { FeedbackPanel() }
+            Group("更新") { UpdatePanel() }
+            Group("表示・テーマ") {
+            n.toString() // 切替で描き直す
+            Button({ toggleTheme(); n++ }) { Text("テーマ切替: " + listOf("スマホに合わせる", "ライト", "ダーク")[p.getInt("themeMode", if (p.getBoolean("light", false)) 1 else 0)]) }
+            Button({ p.edit().putBoolean("notifDetail", !p.getBoolean("notifDetail", true)).apply(); n++ }) {
+                Text("通知: " + if (p.getBoolean("notifDetail", true)) "くわしい表示（時間・次の曲）" else "Androidの標準") }
+            var zoom by remember { mutableFloatStateOf(p.getInt("uiScale", 0).toFloat()) }
+            Text("表示サイズ: " + if (zoom == 0f) "自動" else "${zoom.toInt()}%（100%が最大）")
+            Slider(if (zoom == 0f) 85f else zoom, { zoom = it }, valueRange = 60f..100f,
+                onValueChangeFinished = { p.edit().putInt("uiScale", zoom.toInt()).apply(); (ctx as android.app.Activity).recreate() })
+            TextButton({ p.edit().remove("uiScale").apply(); (ctx as android.app.Activity).recreate() }) { Text("自動に戻す") }
+            }
+            Group("音質・EQ") {
+            Caution("EQで持ち上げると音が割れたり大きくなったりします。音量を下げてから調整してください")
+            n.toString() // 切替で描き直す
+            Button({ vm.showEq = true }) { Text("イコライザー画面を開く") }
+            Button({ flip("eqOn") }) { Text("EQ: " + if (p.getBoolean("eqOn", false)) "ON" else "バイパス") }
+            Button({ flip("rg") }) { Text("ReplayGain: " + if (p.getBoolean("rg", false)) "ON" else "OFF") }
+            repeat(5) { i ->
+                var v by remember(n) { mutableFloatStateOf(p.getInt("eq$i", 0).toFloat()) }
+                Text("EQ帯域${i + 1}: ${v.toInt()} dB")
+                Slider(v, { v = it; p.edit().putInt("eq$i", it.toInt()).apply() }, valueRange = -10f..10f)
+            }
+            Button({ flip("peqOn") }) { Text("パラメトリックEQ: " + if (p.getBoolean("peqOn", false)) "ON" else "バイパス") }
+            Text("ON/OFFと値の変更は再生の再開始後に反映（16bit処理）")
+            repeat(3) { i ->
+                listOf(Triple("pf", "周波数Hz", 20f..16000f), Triple("pg", "ゲインdB", -12f..12f), Triple("pq", "Q×10", 3f..100f)).forEach { (k, label, r) ->
+                    var v by remember(n) { mutableFloatStateOf(p.getFloat("$k$i", ParametricEq.default(k, i))) }
+                    Text("バンド${i + 1} $label: ${v.toInt()}")
+                    Slider(v, { v = it; p.edit().putFloat("$k$i", it).apply() }, valueRange = r)
+                }
+            }
+            vm.player?.let { pl ->
+                pl.currentTracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }.forEachIndexed { i, g ->
+                    Button({
+                        pl.trackSelectionParameters = pl.trackSelectionParameters.buildUpon()
+                            .setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+                        n++
+                    }) { Text("音声トラック${i + 1} ${g.getTrackFormat(0).language ?: ""}" + if (g.isSelected) " ✓" else "") }
+                }
+            }
+            Button({
+                ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS).forEach { d ->
+                    p.edit().putString("prof:${d.productName}:${d.type}",
+                        (listOf(p.getBoolean("eqOn", false).toString()) + (0..4).map { p.getInt("eq$it", 0).toString() } + p.getBoolean("peqOn", false).toString() +
+                        (0..2).flatMap { b -> listOf("pf", "pg", "pq").map { p.getFloat("$it$b", ParametricEq.default(it, b)).toString() } }).joinToString(",")).apply()
+                }
+            }) { Text("接続中の機器にGEQ/PEQ設定を保存") }
+            }
+            Group("出力・USB・DSD") {
+            Caution("USB直接出力は大音量ノイズの報告があり無効です。DACの音量は小さくしてから接続してください")
+            n.toString() // 切替で描き直す
+            Text("USB直接出力: 大音量ノイズの調査のため無効化中（通常出力で再生します）", color = StatusColors.error)
+            Text("実機未検証の機能。EQは効きません。DSD(DoP/ネイティブ)は音量を下げられないので、DAC側の音量を最小にしてから使用。切替後はアプリを再起動", color = StatusColors.warning)
+            Button({ Usb.request(ctx) }) { Text("USB DACの使用を許可") }
+            var db by remember(n) { mutableFloatStateOf(p.getInt("usbDb", -30).toFloat()) }
+            Text("USB PCM音量: ${db.toInt()} dB（0 dBが最大。-60で出力停止）")
+            Slider(db, { db = it; p.edit().putInt("usbDb", it.toInt()).apply() }, valueRange = -60f..0f)
+            listOf("pcm" to "PCM変換", "dop" to "DoP", "native" to "ネイティブDSD").forEach { (k, label) ->
+                TextButton({ p.edit().putString("dsdOut", k).apply(); n++ }) { Text((if (p.getString("dsdOut", "pcm") == k) "●" else "") + "DSF/DFF: " + label) }
+            }
+            Text("USB: ${p.getString("usbState", "-")}")
+            Button({ flip("float") }) { Text("高解像度float出力: " + if (p.getBoolean("float", false)) "ON" else "OFF") }
+            Text("float出力の変更はアプリの完全再起動後に反映。float時はパラメトリックEQ無効")
+            }
+            Group("再生") {
+            Caution("音量上限やスリープタイマーは未検証です。安全装置として頼らないでください")
+            n.toString() // 切替で描き直す
+            listOf("offload" to "Offload再生", "bigBuf" to "大きいバッファ", "bit" to "USBビットパーフェクト要求(Android14+/16bit)",
+                "simple" to "再生画面を簡易表示", "showArtist" to "アーティスト名を表示",
+                "showInfo" to "形式情報を表示", "jumpGuard" to "急な音量上昇で一時停止",
+                "direct" to "Direct向け出力(DSPなし・float)", "autoResume" to "DAC再接続後に自動で再生再開").forEach { (k, label) ->
+                Button({ flip(k) }) { Text("$label: " + if (p.getBoolean(k, false)) "ON" else "OFF") }
+            }
+            Text("USB状態: ${p.getString("bitState", "-")}（EQ・ReplayGainはOFFに）。Offload/バッファは再起動後に反映")
+            var dim by remember(n) { mutableFloatStateOf(p.getInt("dimMin", 0).toFloat()) }
+            Text("タイマー開始から${dim.toInt()}分後にアプリ音量を半分へ（0=しない）")
+            Slider(dim, { dim = it; p.edit().putInt("dimMin", it.toInt()).apply() }, valueRange = 0f..120f)
+            }
+            Group("ファイル・バックアップ") {
+            n.toString() // 切替で描き直す
+            val open = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                uris.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                if (uris.isNotEmpty()) vm.play(uris.map { Song(it.toString(), "", "") }, 0)
+            }
+            Button({ open.launch(arrayOf("*/*")) }) { Text("ファイルを開く（APE/WV/DSF/DFF対応）") }
+            val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+                if (uri != null) note = runCatching {
+                    ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Backup.export(p).toByteArray()) }; "バックアップしました"
+                }.getOrElse { "バックアップ失敗: ${it.message}" }
+            }
+            val load = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) note = runCatching {
+                    val text = ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                    "${Backup.restore(p, text)}件を復元。アプリを再起動してください"
+                }.getOrElse { "復元失敗: ${it.message}" }
+            }
+            Button({ export.launch("auralis-backup.json") }) { Text("データをバックアップ") }
+            Button({ load.launch(arrayOf("*/*")) }) { Text("バックアップから復元") }
+            }
+            Group("Shizuku・端末管理者") {
+            Caution("端末の設定に影響します。未検証なので内容を理解してから使ってください")
+            n.toString() // 切替で描き直す
+            Button({ scope.launch { diag = withContext(Dispatchers.IO) { shizukuDiag() } } }) { Text("Shizuku音声診断") }
+            LongText("診断結果", diag)
+            listOf("+" to "Shizuku: 電池最適化から除外", "-" to "Shizuku: 除外を解除").forEach { (sign, label) ->
+                Button({ scope.launch { diag = withContext(Dispatchers.IO) { shell("cmd", "deviceidle", "whitelist", "$sign${ctx.packageName}") } } }) { Text(label) }
+            }
+            val alive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+            Button({
+                if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) runCatching { Shizuku.requestPermission(1) }
+                n++
+            }) { Text("Shizuku: " + if (!alive) "未接続" else if (runCatching { Shizuku.checkSelfPermission() == 0 }.getOrDefault(false)) "許可済み" else "権限を要求") }
+            val dpm = ctx.getSystemService(DevicePolicyManager::class.java)
+            val me = ComponentName(ctx, Admin::class.java)
+            var active by remember { mutableStateOf(dpm.isAdminActive(me)) }
+            var started by remember { mutableLongStateOf(0L) }
+            val owner = ctx as ComponentActivity
+            DisposableEffect(Unit) {
+                val observer = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_RESUME) active = dpm.isAdminActive(me) }
+                // 解除はonDisabledの後で反映されるため少し待って再取得
+                val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+                    if (k == "adminLog") scope.launch { delay(800); active = dpm.isAdminActive(me) } }
+                owner.lifecycle.addObserver(observer); p.registerOnSharedPreferenceChangeListener(listener)
+                onDispose { owner.lifecycle.removeObserver(observer); p.unregisterOnSharedPreferenceChangeListener(listener) }
+            }
+            val register = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                AdminDiag.log(ctx, "登録画面の結果 code=${it.resultCode} ${android.os.SystemClock.elapsedRealtime() - started}ms")
+                active = dpm.isAdminActive(me)
+            }
+            Text("端末管理者: " + if (active) "有効" else "無効", color = if (active) StatusColors.success else StatusColors.warning)
+            Button({
+                runCatching {
+                    if (active) dpm.removeActiveAdmin(me) else {
+                        started = android.os.SystemClock.elapsedRealtime()
+                        register.launch(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, me))
+                    }
+                }.onFailure { AdminDiag.log(ctx, "失敗 ${it.stackTraceToString().take(600)}") }
+            }) { Text(if (active) "デバイス管理者を解除" else "デバイス管理者を有効化") }
+            Button({ val r = AdminDiag.report(ctx); AdminDiag.log(ctx, "診断\n$r"); note = r }) { Text("端末管理者の登録診断") }
+            if (note.length > 80) LongText("端末管理者の診断", note) else if (note.isNotEmpty()) Text(note, color = if (note.contains("失敗") || note.contains("例外")) StatusColors.error else StatusColors.info)
+            LongText("端末管理者ログ", p.getString("adminLog", "")!!)
+            }
+            Group("出力情報・ログ") {
+            n.toString() // 切替で描き直す
+            Text("Androidへの出力: ${p.getString("out", "-")}（機器の実出力とは異なる場合あり）")
+            val am = ctx.getSystemService(AudioManager::class.java)
+            val direct = if (android.os.Build.VERSION.SDK_INT >= 29) runCatching {
+                android.media.AudioTrack.isDirectPlaybackSupported(
+                    android.media.AudioFormat.Builder().setSampleRate(96000).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).build(),
+                    android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
+            }.getOrNull()?.toString() ?: "不明" else "Android 9では取得不可"
+            val dsp = listOf("eqOn" to "GEQ", "peqOn" to "PEQ", "rg" to "ReplayGain").filter { p.getBoolean(it.first, false) }.joinToString { it.second }
+            Text("DSP設定: ${dsp.ifEmpty { "すべてOFF" }}\nDirect対応(96kHz/16bit): $direct\n端末で再生中の音声ストリーム数: ${am.activePlaybackConfigurations.size}\nBluetoothコーデック: Shizuku音声診断で参照")
+            Text("再生方式: ${if (p.getBoolean("usb", false) && Usb.device(ctx) != null) p.getString("usbState", "-") else p.getString("backendNow", "-")}\nShizuku: ${p.getString("shizuku", "-")}")
+            SignalPath()
+            val out = ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+            Text("接続中の出力機器: " + out.joinToString { "${it.productName}(type ${it.type})" })
+            Text("直近の読込: ${p.getString("mode", "-")}\nソース: ${p.getString("src", "-")}\n方式: Media3 / Android標準出力")
+            Button({ n++ }) { Text("表示を更新") }
+            LongText("診断ログ", p.getString("log", "")!!)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Night(vm: MainViewModel) {
+    val window = (LocalContext.current as android.app.Activity).window
+    DisposableEffect(Unit) {
+        fun light(v: Float) { window.attributes = window.attributes.apply { screenBrightness = v } }
+        light(0.02f); onDispose { light(-1f) }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Text("就寝モード（画面を暗くしています）")
+        SleepStatus()
+        Button({ vm.player?.let { if (it.isPlaying) it.pause() else it.play() } }, Modifier.fillMaxWidth().weight(1f)) { Text("再生/停止") }
+        Row { listOf(30, 60, 90, 480).forEach { m -> TextButton({ vm.sleep(m) }) { Text("${m}分") } } }
+    }
+}
+
+/** 読み取り専用のdumpsys。設定は変更しない */
+private fun shizukuDiag(): String = runCatching {
+    val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+    m.isAccessible = true
+    listOf("audio", "bluetooth_manager").joinToString("\n") { name ->
+        val proc = m.invoke(null, arrayOf("dumpsys", name), null, null) as Process
+        proc.inputStream.bufferedReader().useLines { lines ->
+            lines.filter { Regex("(?i)STREAM_MUSIC|codec|volume index|a2dp").containsMatchIn(it) }.take(30).toList().joinToString("\n")
+        }.also { proc.destroy() }
+    }
+}.getOrElse { "診断できません: ${it.message}" }
+
+private fun shell(vararg cmd: String): String = runCatching {
+    val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
+    m.isAccessible = true
+    val proc = m.invoke(null, arrayOf(*cmd), null, null) as Process
+    val out = proc.inputStream.bufferedReader().readText()
+    "終了コード ${proc.waitFor()} $out"
+}.getOrElse { "実行できません: ${it.message}" }

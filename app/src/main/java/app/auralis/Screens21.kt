@@ -1,0 +1,123 @@
+package app.auralis
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import com.arthenica.ffmpegkit.FFmpegKit
+import com.arthenica.ffmpegkit.FFmpegKitConfig
+import kotlinx.coroutines.*
+
+/** 縦スライダー型のグラフィックEQ。保存先は従来と同じ eqOn / eq0.. */
+@Composable
+fun EqScreen(vm: MainViewModel) {
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    var n by remember { mutableIntStateOf(0) }
+    val bands = p.getString("eqBands", null)?.split(",")?.mapNotNull { it.toIntOrNull() } ?: listOf(60, 230, 910, 3600, 14000)
+    BackHandler { vm.showEq = false }
+    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+        val on = remember(n) { p.getBoolean("eqOn", false) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("イコライザー", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+            Switch(on, { p.edit().putBoolean("eqOn", it).apply(); n++ })
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("フラット", "低音", "高音", "ボーカル", "ロック").forEach { name ->
+                AssistChip({
+                    val e = p.edit().putBoolean("eqOn", true)
+                    bands.forEachIndexed { i, hz -> e.putInt("eq$i", Logic.eqPreset(name, hz)) }
+                    e.apply(); n++
+                }, { Text(name) })
+            }
+        }
+        Row(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
+            bands.forEachIndexed { i, hz ->
+                var v by remember(n) { mutableFloatStateOf(p.getInt("eq$i", 0).toFloat()) }
+                Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("%+d".format(v.toInt()))
+                    Box(Modifier.weight(1f), Alignment.Center) {
+                        Slider(v, { v = it; p.edit().putInt("eq$i", it.toInt()).apply() }, enabled = on, valueRange = -10f..10f,
+                            modifier = Modifier.graphicsLayer { rotationZ = 270f; transformOrigin = TransformOrigin(0f, 0f) }
+                                .layout { m, c ->
+                                    val pl = m.measure(Constraints(c.minHeight, c.maxHeight, c.minWidth, c.maxWidth))
+                                    layout(pl.height, pl.width) { pl.place(-pl.width, 0) }
+                                })
+                    }
+                    Text(if (hz >= 1000) "${hz / 1000}k" else "$hz")
+                }
+            }
+        }
+        Text("通常出力にかかります。詳細なパラメトリックEQは設定内にあります", style = MaterialTheme.typography.bodySmall)
+        TextButton({ vm.showEq = false }, Modifier.align(Alignment.CenterHorizontally)) { Text("閉じる") }
+    }
+}
+
+/** 可逆の曲を再生中だけ出す確認ボタン */
+@Composable
+fun AuthenticityCheck(vm: MainViewModel, id: String) {
+    val info = vm.formats[id]?.takeIf { it.lossless } ?: return
+    if (info.bits == 1) return // DSDはこの方法の対象外
+    val ctx = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var result by remember(id) { mutableStateOf("") }
+    OutlinedButton({
+        result = "解析中…"
+        scope.launch {
+            result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val uri = mediaItem(id).localConfiguration!!.uri
+                    val out = java.io.File(ctx.cacheDir, "check.raw")
+                    var samples = IntArray(0)
+                    for (skip in listOf("30", "0")) {
+                        val input = if (uri.scheme == "content") FFmpegKitConfig.getSafParameterForRead(ctx, uri) else uri.path!!
+                        FFmpegKit.executeWithArguments(arrayOf("-y", "-ss", skip, "-t", "10", "-i", input, "-map", "0:a:0", "-ac", "1", "-f", "s32le", out.path))
+                        val bytes = if (out.exists()) out.readBytes() else ByteArray(0)
+                        out.delete()
+                        val b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
+                        samples = IntArray(b.remaining()).also { b.get(it) }
+                        if (samples.size >= 4096) break
+                    }
+                    Authenticity.verdict(info.rate, info.bits, Authenticity.usedBits(samples), Authenticity.cutoff(samples, info.rate))
+                }.getOrElse { "解析できません: ${it.message}" }
+            }
+        }
+    }) { Text(if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認") }
+    if (result.isNotEmpty()) Text(result)
+}
+
+/** 更新の確認とインストール(GitHub Releases) */
+@Composable
+fun UpdatePanel() {
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    var beta by remember { mutableStateOf(p.getBoolean("betaChannel", true)) }
+    var auto by remember { mutableStateOf(p.getBoolean("autoUpdate", true)) }
+    var found by remember { mutableStateOf<Updater.Found?>(null) }
+    var message by remember { mutableStateOf("") }
+    Text("更新元: ${Release.WEB}/releases", style = MaterialTheme.typography.bodySmall)
+    Row(verticalAlignment = Alignment.CenterVertically) { Text("Beta版も受け取る", Modifier.weight(1f)); Switch(beta, { beta = it; found = null; p.edit().putBoolean("betaChannel", it).apply() }) }
+    Row(verticalAlignment = Alignment.CenterVertically) { Text("起動時に自動確認（1日1回）", Modifier.weight(1f)); Switch(auto, { auto = it; p.edit().putBoolean("autoUpdate", it).apply() }) }
+    Button({
+        message = "確認中…"
+        scope.launch { message = withContext(Dispatchers.IO) {
+            runCatching { found = Updater.check(ctx, beta); found?.let { "新しい版 ${it.tag}" } ?: "新しい版はありません" }.getOrElse { "確認できません: ${it.message}" } } }
+    }) { Text("更新を確認") }
+    found?.let { f -> Button({
+        message = "ダウンロードと検証中…"
+        scope.launch { message = withContext(Dispatchers.IO) { runCatching { Updater.install(ctx, Updater.download(ctx, f)) }.getOrElse { "中止しました: ${it.message}" } } }
+    }) { Text("ダウンロードしてインストール") } }
+    Text(message)
+}

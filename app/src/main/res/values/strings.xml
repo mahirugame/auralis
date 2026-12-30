@@ -1,0 +1,4 @@
+<resources>
+    <string name="admin_label">Auralis</string>
+    <string name="admin_desc">有効中はAuralisをそのままアンインストールできません。端末の設定やアプリ内から解除できます。</string>
+</resources>

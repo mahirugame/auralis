@@ -1,0 +1,123 @@
+package app.auralis
+
+/** Androidに依存しない判定。単体テストの対象 */
+object Logic {
+    fun sampleSize(w: Int, h: Int, target: Int): Int {
+        var n = 1
+        while (target > 0 && minOf(w, h) / (n * 2) >= target) n *= 2
+        return n
+    }
+    fun fileName(key: String) = java.security.MessageDigest.getInstance("SHA-256")
+        .digest(key.toByteArray()).joinToString("") { "%02x".format(it) }
+    /** 残りは分単位に切り上げる */
+    fun sleepLabel(leftMs: Long, slept: Boolean) = when {
+        leftMs > 60_000 -> "スリープタイマー作動中：あと${(leftMs + 59_999) / 60_000}分で停止"
+        leftMs > 0 -> "スリープタイマー作動中：あと1分未満で停止"
+        slept -> "スリープタイマーで再生を停止しました"
+        else -> "スリープタイマー：OFF"
+    }
+    data class ResumeState(val ids: List<String>, val index: Int, val positionMs: Long)
+    fun resumeState(queue: String?, index: Int, positionMs: Long): ResumeState? {
+        val ids = queue.orEmpty().split(',').map(String::trim).filter(String::isNotEmpty)
+        if (ids.isEmpty()) return null
+        return ResumeState(ids, index.coerceIn(ids.indices), positionMs.coerceAtLeast(0))
+    }
+    /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
+    fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
+    /** ファイル選択で開いた曲は個別の権限、ライブラリの曲はメディア権限で判定 */
+    fun canRead(id: String, libraryGranted: Boolean, persisted: Set<String>) =
+        if (id.startsWith("content:")) id in persisted || persisted.any { id.startsWith("$it/document/") } else libraryGranted
+    private val temporary = setOf("sleepWall", "sleepStart", "slept", "usbLost", "dsdRetry", "dsdBlock",
+        "safetyAccepted", "shizuku", "backendNow", "usbState", "bitState", "mode", "src", "out", "driveKey")
+    fun restorable(key: String) = key !in temporary
+    fun restoredDb(current: Int, saved: Int) = minOf(current, saved)
+    /** 解析(30xx)とデコード(40xx)の失敗はFFmpeg変換で再試行できる */
+    fun canTranscode(errorCode: Int) = errorCode in 3001..3004 || errorCode in 4001..4005
+    /** 600dp以上か横向きなら2列 */
+    fun isWide(widthDp: Int, heightDp: Int) = widthDp >= 600 || widthDp > heightDp
+    /** 再生画面のジャケットの大きさ(dp) */
+    fun artSize(widthDp: Int, heightDp: Int) =
+        (if (isWide(widthDp, heightDp)) minOf(heightDp - 140, widthDp * 2 / 5) else minOf(widthDp - 32, heightDp * 45 / 100)).coerceIn(120, 480)
+    /** Offloadは音声処理を通らないので、直接出力・DSPを使う時は無効 */
+    fun offloadAllowed(wanted: Boolean, anyOfUsbDirectDsp: Boolean) = wanted && !anyOfUsbDirectDsp
+    /** 取得できない値(0以下)は推測しない */
+    fun hz(v: Int) = if (v <= 0) "取得不可" else "${java.math.BigDecimal(v).movePointLeft(3).stripTrailingZeros().toPlainString()} kHz"
+    fun bits(v: Int) = if (v <= 0) "取得不可" else "$v bit"
+    /** rest(現在の曲の後の再生順)を、前の周と違う順に並べ直す */
+    fun nextCycle(rest: List<Int>, seed: Long): List<Int> {
+        val next = rest.shuffled(kotlin.random.Random(seed)).toMutableList()
+        if (next.size > 1 && next == rest) next[0] = next[1].also { next[1] = next[0] }
+        return next
+    }
+    fun eqPreset(name: String, hz: Int) = when (name) {
+        "低音" -> if (hz < 250) 5 else if (hz < 1000) 2 else 0
+        "高音" -> if (hz > 3000) 5 else if (hz > 1000) 2 else 0
+        "ボーカル" -> if (hz in 500..4000) 4 else if (hz < 200) -2 else 0
+        "ロック" -> if (hz < 250 || hz > 3000) 4 else -1
+        else -> 0
+    }
+    fun folderLabel(path: String): String {
+        val part = path.removePrefix("/storage/")
+        return if (part.startsWith("emulated/0")) "内部ストレージ" + part.removePrefix("emulated/0")
+            else "SDカード(" + part.substringBefore('/') + ")" + part.removePrefix(part.substringBefore('/'))
+    }
+    /** 通知の再生バー(0-1000)。長さ不明(0以下)は0 */
+    fun permille(posMs: Long, lenMs: Long) = if (lenMs <= 0) 0 else (posMs * 1000 / lenMs).coerceIn(0, 1000).toInt()
+    /** 通知の再生バーをparts個に分けた時、i番目を押した時の移動先(0-1000)。左端は曲の先頭 */
+    fun seekPart(i: Int, parts: Int) = if (i <= 0) 0 else (i * 2 + 1) * 500 / parts
+    /** 通知の「次の曲」。nextは再生順での次の曲名、無ければnull */
+    fun nextText(repeatOne: Boolean, next: String?) = if (repeatOne) "この曲をもう一度" else next ?: "なし（この曲で終わり）"
+    fun isUpdate(pkg: String?, code: Long, myPkg: String, myCode: Long) = pkg == myPkg && code > myCode
+    private const val KANA = "ぁあかさたなはまゃらゎ"
+    fun section(title: String): String {
+        var c = title.trim().firstOrNull() ?: return "他"
+        if (c in 'ァ'..'ヶ') c -= 0x60
+        return when {
+            c.isDigit() -> "#"
+            c.uppercaseChar() in 'A'..'Z' -> c.uppercaseChar().toString()
+            c in 'ぁ'..'ん' -> "あかさたなはまやらわ"[(KANA.drop(1).indexOfLast { it <= c }).coerceAtLeast(0)].toString()
+            else -> "他"
+        }
+    }
+    private fun rank(t: String) = section(t).let { if (it == "#") 0 else if (it[0] in 'A'..'Z') it[0].code else if (it == "他") 99999 else it[0].code }
+    val titleOrder: Comparator<String> = compareBy<String> { rank(it) }.thenBy(String.CASE_INSENSITIVE_ORDER) { it }
+    fun sectionStarts(titles: List<String>) = titles.mapIndexed { i, t -> section(t) to i }.distinctBy { it.first }
+    fun sectionAt(starts: List<Int>, index: Int) = starts.indexOfLast { it <= index }.coerceAtLeast(0)
+    fun dragIndex(starts: List<Int>, total: Int, fraction: Float): Int {
+        if (starts.isEmpty()) return 0
+        val x = fraction.coerceIn(0f, 0.9999f) * starts.size
+        val i = x.toInt()
+        val end = starts.getOrNull(i + 1) ?: total
+        return (starts[i] + ((x - i) * (end - starts[i])).toInt() + if (fraction >= 1f) 1 else 0).coerceIn(0, maxOf(0, total - 1))
+    }
+    /** 100%が1.3の大きさ。0は自動 */
+    fun uiScale(saved: Int, widthDp: Int) = if (saved > 0) saved.coerceIn(60, 100) else if (widthDp < 360) 75 else if (widthDp < 600) 85 else 100
+    fun isLight(mode: Int, systemDark: Boolean) = if (mode == 0) !systemDark else mode == 1
+    private fun versionKey(s: String): List<Int>? = Regex("(\\d+)\\.(\\d+)(?:\\.(\\d+))?").find(s)?.destructured?.let { (a, b, c) ->
+        listOf(a.toInt(), b.toInt(), c.toIntOrNull() ?: 0, if (s.contains("beta", true)) 0 else 1) }
+    /** "v0.1-beta" と "0.1 Beta" は同じ版。正式版はBeta版より新しい */
+    fun isNewer(candidate: String, current: String): Boolean {
+        val a = versionKey(candidate) ?: return false
+        val b = versionKey(current) ?: return false
+        return a.indices.firstOrNull { a[it] != b[it] }?.let { a[it] > b[it] } ?: false
+    }
+    fun cap(maxSteps: Int, percent: Int) = maxSteps * percent.coerceIn(0, 100) / 100
+    fun dim(afterMin: Int, elapsedMs: Long): Float {
+        val over = elapsedMs - afterMin * 60_000L
+        return if (afterMin > 0 && over > 0) 1f - 0.5f * (over / 60_000f).coerceAtMost(1f) else 1f
+    }
+    fun dopMarker(frame: Int): Byte = if (frame % 2 == 0) 0x05 else 0xFA.toByte()
+    fun backend(offload: Boolean, directCapable: Boolean?) = "Android AudioTrack / " + when {
+        offload -> "Offload"
+        directCapable == true -> "PCM（Direct対応形式。実経路は未確認）"
+        directCapable == false -> "PCM（ミキサー経由）"
+        else -> "PCM（経路は取得不可）"
+    }
+    /** 旧形式(6項目)はPEQなしとして読む */
+    fun profile(s: String): Pair<List<String>, List<Float>>? {
+        val v = s.split(",")
+        if (v.size < 6) return null
+        val peq = if (v.size >= 16) v.subList(7, 16).mapNotNull { it.toFloatOrNull() } else emptyList()
+        return v.take(if (v.size >= 16) 7 else 6) to peq
+    }
+}

@@ -1,0 +1,262 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package app.auralis
+
+import android.Manifest
+import android.app.Application
+import android.content.ComponentName
+import android.content.ContentUris
+import android.os.*
+import android.provider.MediaStore.Audio.Media
+import androidx.activity.*
+import androidx.activity.compose.*
+import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.*
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.*
+import androidx.media3.session.*
+import kotlinx.coroutines.*
+
+data class Song(val id: String, val title: String, val artist: String, val album: String = "", val stamp: String = "", val file: String = "", val path: String = "") {
+    val folder get() = path.substringBeforeLast('/', "")
+    val ext get() = file.substringAfterLast('.', "").uppercase()
+}
+
+fun mediaItem(id: String) = if (id.startsWith("content:") || id.startsWith("file:")) MediaItem.Builder().setMediaId(id).setUri(id).build()
+    else MediaItem.Builder().setMediaId(id).setUri(ContentUris.withAppendedId(
+    if (id.startsWith("v")) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else Media.EXTERNAL_CONTENT_URI,
+    id.removePrefix("v").toLong())).build()
+
+class MusicRepository(private val app: Application) {
+    fun videos(): List<Song> = runCatching {
+        app.contentResolver.query(android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            arrayOf("_id", "title", "date_modified", "_size"), null, null, "title")?.use { c ->
+            buildList { while (c.moveToNext()) add(Song("v" + c.getString(0), c.getString(1) ?: "?", "動画の音声", "動画", "${c.getLong(2)}-${c.getLong(3)}")) } }.orEmpty()
+    }.getOrDefault(emptyList())
+
+    fun songs(): List<Song> = runCatching { querySongs() }.getOrDefault(emptyList())
+
+    private fun querySongs(): List<Song> = app.contentResolver.query(
+        Media.EXTERNAL_CONTENT_URI, arrayOf(Media._ID, Media.TITLE, Media.ARTIST, Media.ALBUM, Media.DATE_MODIFIED, Media.SIZE, Media.DISPLAY_NAME, Media.DATA),
+        "${Media.IS_MUSIC} != 0 OR mime_type LIKE '%midi%'", null, Media.TITLE
+    )?.use { c -> buildList { while (c.moveToNext()) add(Song(c.getString(0), c.getString(1) ?: "?", c.getString(2) ?: "", c.getString(3) ?: "", "${c.getLong(4)}-${c.getLong(5)}", c.getString(6) ?: "", c.getString(7) ?: "")) } }.orEmpty().sortedWith(compareBy(Logic.titleOrder) { it.title })
+}
+
+class MainViewModel(app: Application) : AndroidViewModel(app) {
+    var songs by mutableStateOf(emptyList<Song>()); private set
+    var player by mutableStateOf<MediaController?>(null); private set
+    var showPlayer by mutableStateOf(false)
+    var browse by mutableStateOf(emptyList<Crumb>())
+    var showEq by mutableStateOf(false)
+    var playingTitle by mutableStateOf<String?>(null)
+    private var pending: android.net.Uri? = null
+    fun openExternal(uri: android.net.Uri) {
+        if (player == null) { pending = uri; return }
+        play(listOf(Song(uri.toString(), uri.lastPathSegment ?: "外部ファイル", "")), 0); showPlayer = true
+    }
+    var tab by mutableStateOf("曲")
+    var playingId by mutableStateOf<String?>(null); private set
+    var selected by mutableStateOf(emptySet<String>())
+    fun playNext(ids: List<String>) {
+        player?.sendCustomCommand(SessionCommand("next", Bundle.EMPTY), Bundle().apply { putStringArrayList("ids", ArrayList(ids)) })
+    }
+    private val future = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync()
+    init { future.addListener({
+        player = runCatching { future.get() }.getOrNull()
+        playingId = player?.currentMediaItem?.mediaId
+        pending?.let { pending = null; openExternal(it) }
+        playingTitle = player?.mediaMetadata?.title?.toString()
+        player?.addListener(object : Player.Listener {
+            override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) { playingTitle = mediaMetadata.title?.toString() }
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) { playingId = mediaItem?.mediaId }
+        })
+    }, app.mainExecutor) }
+    private var loading: Job? = null
+    var formats by mutableStateOf(emptyMap<String, AudioProbe.Info>()); private set
+    var scanning by mutableStateOf("")
+    private var scan: Job? = null
+    private fun scanFormats(list: List<Song>) {
+        scan?.cancel()
+        scan = viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<Application>()
+            val cache = app.getSharedPreferences("probe", 0)
+            val found = HashMap<String, AudioProbe.Info>()
+            list.forEachIndexed { i, s ->
+                ensureActive()
+                val key = s.id + "|" + s.stamp
+                found[s.id] = AudioProbe.decode(cache.getString(key, null)) ?: runCatching {
+                    android.os.ParcelFileDescriptor.AutoCloseInputStream(app.contentResolver.openFileDescriptor(mediaItem(s.id).localConfiguration!!.uri, "r")!!).use { f ->
+                        AudioProbe.probe(s.ext, f.channel.size()) { at, n ->
+                            val b = java.nio.ByteBuffer.allocate(n)
+                            while (b.hasRemaining()) if (f.channel.read(b, at + b.position()) < 0) break
+                            b.array()
+                        }
+                    }
+                }.getOrDefault(AudioProbe.Info()).also { cache.edit().putString(key, it.encode()).apply() }
+                if (i % 100 == 99) { val part = HashMap(found); withContext(Dispatchers.Main) { formats = part; scanning = "解析中 ${i + 1}/${list.size}" } }
+            }
+            withContext(Dispatchers.Main) { formats = found; scanning = "" }
+        }
+    }
+    fun prepareExternal() { player?.sendCustomCommand(SessionCommand("ready", Bundle.EMPTY), Bundle.EMPTY) }
+    fun load() { loading?.cancel(); loading = viewModelScope.launch { songs = withContext(Dispatchers.IO) { MusicRepository(getApplication()).run { songs() + videos() } } ; scanFormats(songs); prepareExternal() } }
+    fun play(list: List<Song>, i: Int) = player?.run { setMediaItems(list.map { mediaItem(it.id) }, i, 0); prepare(); play() }
+    fun sleep(min: Int) { player?.sendCustomCommand(SessionCommand("sleep", Bundle.EMPTY), Bundle().apply { putInt("min", min) }) }
+    override fun onCleared() = MediaController.releaseFuture(future)
+}
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        if (b == null) open(intent)
+        setContent { val p = getSharedPreferences("state", MODE_PRIVATE)
+            var mode by remember { mutableIntStateOf(p.getInt("themeMode", if (p.getBoolean("light", false)) 1 else 0)) }
+            val light = Logic.isLight(mode, androidx.compose.foundation.isSystemInDarkTheme())
+            androidx.compose.runtime.SideEffect {
+                androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = light; isAppearanceLightNavigationBars = light }
+            }
+            AuralisTheme(light) { Surface(Modifier.fillMaxSize()) {
+                Screen(toggleTheme = { mode = (mode + 1) % 3; p.edit().putInt("themeMode", mode).putBoolean("light", mode == 1).apply() })
+                FirstRunNotice()
+            } } }
+    }
+
+    override fun attachBaseContext(base: android.content.Context) {
+        val now = base.resources.configuration
+        val scale = Logic.uiScale(base.getSharedPreferences("state", MODE_PRIVATE).getInt("uiScale", 0), now.smallestScreenWidthDp)
+        val override = android.content.res.Configuration().apply {
+            densityDpi = now.densityDpi * scale / 100
+            screenWidthDp = now.screenWidthDp * 100 / scale; screenHeightDp = now.screenHeightDp * 100 / scale
+            smallestScreenWidthDp = now.smallestScreenWidthDp * 100 / scale
+        }
+        super.attachBaseContext(if (scale == 100) base else base.createConfigurationContext(override))
+    }
+
+    private fun open(i: android.content.Intent?) {
+        val data = i?.data
+        if (i?.action == android.content.Intent.ACTION_VIEW && data != null)
+            androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java].openExternal(data)
+        if (i?.getBooleanExtra("player", false) == true)
+            androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java].showPlayer = true
+    }
+    override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); open(intent) }
+
+    @Composable
+    private fun Screen(vm: MainViewModel = viewModel(), toggleTheme: () -> Unit) {
+        val perms = if (Build.VERSION.SDK_INT >= 33)
+            arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_MEDIA_VIDEO)
+        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { if (it[perms[0]] == true) vm.load() }
+        var asked by rememberSaveable { mutableStateOf(false) } // 回転のたびに聞き直さない
+        LaunchedEffect(Unit) { // 1日1回の更新確認
+            val prefs = getSharedPreferences("state", MODE_PRIVATE)
+            prefs.edit().remove("driveKey").apply() // 2.1で入力したキーは使わない。バックアップにも残さない
+            val last = prefs.getLong("updateChecked", 0)
+            if (prefs.getBoolean("autoUpdate", true) && System.currentTimeMillis() - last > 86_400_000) {
+                prefs.edit().putLong("updateChecked", System.currentTimeMillis()).apply()
+                val found = withContext(Dispatchers.IO) { runCatching { Updater.check(applicationContext, prefs.getBoolean("betaChannel", true)) }.getOrNull() }
+                if (found != null) toast(applicationContext, "新しい版 ${found.name} があります（設定の「更新」）")
+            }
+        }
+        LaunchedEffect(Unit) { if (!asked || vm.songs.isEmpty() && checkSelfPermission(perms[0]) == android.content.pm.PackageManager.PERMISSION_GRANTED) { asked = true; ask.launch(perms) } }
+        val prefs = remember { getSharedPreferences("state", MODE_PRIVATE) }
+        var cap by remember { mutableIntStateOf(prefs.getInt("cap", 100)) }
+        var query by rememberSaveable { mutableStateOf("") }
+        var playbackExpanded by remember { mutableStateOf(prefs.getBoolean("barExpanded", false)) }
+        LaunchedEffect(playbackExpanded) { prefs.edit().putBoolean("barExpanded", playbackExpanded).apply() }
+        androidx.activity.compose.BackHandler(vm.tab != "曲") {
+            vm.tab = if (vm.tab.startsWith("al=")) "アルバム" else if (vm.tab.startsWith("dir=")) "フォルダ" else if (vm.tab.startsWith("ar=")) "アーティスト"
+                else if (vm.tab.startsWith("pl:")) "リスト" else "曲"
+        }
+        val shown = remember(vm.songs, query) { vm.songs.filter { query.isBlank() || "${it.title} ${it.artist}".contains(query, true) } }
+        val screen = androidx.compose.ui.platform.LocalConfiguration.current
+        val wide = Logic.isWide(screen.screenWidthDp, screen.screenHeightDp)
+        val compact = screen.screenHeightDp < 480 // 横向きのスマホなど
+        val playback: @Composable ColumnScope.() -> Unit = {
+            if (playbackExpanded) {
+                Box(Modifier.fillMaxWidth().height(28.dp).swipe(down = { playbackExpanded = false }), androidx.compose.ui.Alignment.Center) { Text("━━ 下へスワイプで閉じる", style = MaterialTheme.typography.labelSmall) }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton({ playbackExpanded = false }) { Text("再生バーを折りたたむ  ▾") }
+                }
+                Panel { NowPlaying(vm, prefs.getBoolean("simple", false)) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button({ vm.player?.seekToPrevious() }) { Text("前へ") }
+                    Button({ vm.player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text("再生/停止") }
+                    Button({ vm.player?.seekToNext() }) { Text("次へ") }
+                }
+                Text("スリープ（分）")
+                Row { listOf(0, 30, 60, 90, 480).forEach { m -> TextButton({ vm.sleep(m) }) { Text(if (m == 0) "解除" else "$m") } } }
+                Text("音量上限 $cap%")
+                Slider(cap / 100f, { cap = (it * 100).toInt(); prefs.edit().putInt("cap", cap).apply() })
+            } else {
+                MiniPlayer(vm) { playbackExpanded = true }
+            }
+        }
+        // 一覧はどの向きでも同じ構造に置き、スクロール位置を保てるようにする
+        Row(Modifier.safeDrawingPadding().padding(if (compact) 4.dp else 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f).fillMaxHeight()) {
+            if (!compact) TopHeader(vm.songs.firstOrNull { it.id == vm.playingId }?.ext ?: "")
+            Box(Modifier.weight(1f).tabSwipe(vm)) { Library(vm, shown, { query = it }, toggleTheme) }
+            if (!wide) {
+                HorizontalDivider()
+                Column(Modifier.heightIn(max = (screen.screenHeightDp * 6 / 10).dp).verticalScroll(rememberScrollState()), content = playback)
+            }
+            BottomMenu(vm, shown, query) { query = it }
+            }
+            if (wide) Column(Modifier.width((screen.screenWidthDp * 2 / 5).coerceIn(260, 420).dp).fillMaxHeight()
+                .verticalScroll(rememberScrollState())) {
+                if (compact) TopHeader(vm.songs.firstOrNull { it.id == vm.playingId }?.ext ?: "")
+                playback()
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(vm.showPlayer, enter = androidx.compose.animation.slideInVertically { it }, exit = androidx.compose.animation.slideOutVertically { it }) {
+            Surface(Modifier.fillMaxSize()) { PlayerScreen(vm) } }
+        androidx.compose.animation.AnimatedVisibility(vm.showEq, enter = androidx.compose.animation.slideInHorizontally { it }, exit = androidx.compose.animation.slideOutHorizontally { it }) {
+            Surface(Modifier.fillMaxSize()) { EqScreen(vm) } }
+    }
+}
+
+@Composable
+fun NowPlaying(vm: MainViewModel, simple: Boolean) {
+    var id by remember { mutableStateOf<String?>(null) }
+    var pos by remember { mutableFloatStateOf(0f) }
+    var len by remember { mutableFloatStateOf(1f) }
+    var drag by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.player) {
+        while (true) {
+            vm.player?.let { id = it.currentMediaItem?.mediaId; len = it.duration.coerceAtLeast(1).toFloat(); if (!drag) pos = it.currentPosition.toFloat() }
+            delay(500)
+        }
+    }
+    val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("state", android.content.Context.MODE_PRIVATE)
+    val song = vm.songs.firstOrNull { it.id == id }
+    var changes by remember { mutableIntStateOf(0) }
+    DisposableEffect(vm.player) {
+        val listener = object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) { changes++ } }
+        vm.player?.addListener(listener); onDispose { vm.player?.removeListener(listener) }
+    }
+    Text(song?.title ?: vm.playingTitle ?: "")
+    if (prefs.getBoolean("showArtist", false)) Text(song?.artist ?: "")
+    if (prefs.getBoolean("showInfo", false)) Text("${prefs.getString("mode", "")} ${prefs.getString("src", "")}")
+    Row {
+        changes.toString() // 切り替えをすぐ表示へ反映
+        TextButton({ vm.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }) { Text(if (vm.player?.shuffleModeEnabled == true) "シャッフルON" else "シャッフル") }
+        TextButton({ vm.player?.let { it.repeatMode = (it.repeatMode + 1) % 3 } }) { Text("リピート:" + listOf("OFF", "1曲", "全曲")[vm.player?.repeatMode ?: 0]) }
+    }
+    if (!simple) SeekBar(vm.player)
+    SleepStatus()
+    TextButton({ vm.showPlayer = true }) { Text("再生画面を開く") }
+}
