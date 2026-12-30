@@ -36,7 +36,7 @@ fun ArtworkImage(id: String?, stamp: String, size: Dp) {
     }
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), Alignment.Center) {
         Crossfade(bitmap, label = "art") {
-            if (it == null) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("♪") }
+            if (it == null) Box(Modifier.fillMaxSize(), Alignment.Center) { Glyph(IconMusicNote, "曲", tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 28.dp) }
             else Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
     }
@@ -66,8 +66,15 @@ fun SeekBar(player: MediaController?) {
         }
     }
     fun time(ms: Float) = "%d:%02d".format(ms.toInt() / 60000, ms.toInt() / 1000 % 60)
+    // 大きなタッチ領域(48dp)のシークバー。見た目の線は細く、経過/残り時間を表示
     Slider(pos.coerceIn(0f, len), { drag = true; pos = it }, valueRange = 0f..len,
-        onValueChangeFinished = { player?.seekTo(pos.toLong()); drag = false })
+        onValueChangeFinished = { player?.seekTo(pos.toLong()); drag = false },
+        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+            activeTrackColor = MaterialTheme.colorScheme.primary,
+            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            activeTickColor = MaterialTheme.colorScheme.primary,
+            inactiveTickColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { Text(time(pos)); Text(time(len)) }
 }
 
@@ -96,11 +103,11 @@ fun PlayerScreen(vm: MainViewModel) {
         }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            TextButton({ vm.showPlayer = false }) { Text("閉じる") }
-            TextButton({ vm.showEq = true }) { Text("EQ") }
-            TextButton({ queue = !queue }) { Text(if (queue) "再生画面" else "キュー") }
-            TextButton({ vm.tab = "設定"; vm.showPlayer = false }) { Text("EQ・出力") }
-            TextButton({ vm.tab = "就寝"; vm.showPlayer = false }) { Text("就寝") }
+            IconButton({ vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconClose, "閉じる", size = 28.dp) }
+            IconButton({ vm.showEq = true }, Modifier.size(48.dp)) { Glyph(IconEq, "イコライザー", size = 28.dp) }
+            IconButton({ queue = !queue }, Modifier.size(48.dp)) { Glyph(IconQueue, if (queue) "再生画面" else "キュー", size = 28.dp) }
+            IconButton({ vm.tab = "設定"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconSettings, "設定", size = 28.dp) }
+            IconButton({ vm.tab = "就寝"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconMoon, "就寝", size = 28.dp) }
         }
     }
 }
@@ -133,24 +140,41 @@ private fun Controls(vm: MainViewModel, rev: Int) {
     AuthenticityCheck(vm, item.mediaId)
     SeekBar(pl)
     SignalPath()
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Button({ pl.seekToPrevious() }) { Text("前へ") }
-        Button({ pl.toggle() }, Modifier.weight(1f).height(64.dp)) { Text(if (pl.playWhenReady && pl.playbackState != Player.STATE_ENDED) "一時停止" else "再生") }
-        Button({ pl.seekToNext() }) { Text("次へ") }
+    val isPlaying = pl.playWhenReady && pl.playbackState != Player.STATE_ENDED
+    // 大きなトランスポート行: シャッフル / 前へ / 再生(中央・大きく) / 次へ / リピート。選択中は色と図形の両方で示す
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+        val shuffleSource = rememberPressSource()
+        IconButton({ pl.shuffleModeEnabled = !pl.shuffleModeEnabled }, Modifier.size(48.dp).pressScale(shuffleSource), interactionSource = shuffleSource) {
+            Box(Modifier.popOn(pl.shuffleModeEnabled)) {
+                Glyph(IconShuffle, "シャッフル" + if (pl.shuffleModeEnabled) "オン" else "オフ", size = 28.dp,
+                    tint = if (pl.shuffleModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        val prevSource = rememberPressSource()
+        IconButton({ pl.seekToPrevious() }, Modifier.size(56.dp).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = 36.dp) }
+        val playSource = rememberPressSource()
+        Button({ pl.toggle() }, Modifier.size(72.dp).pressScale(playSource, 0.94f), interactionSource = playSource) { MorphIcon(if (isPlaying) IconPause else IconPlay, if (isPlaying) "一時停止" else "再生", tint = MaterialTheme.colorScheme.onPrimary, size = 44.dp) }
+        val nextSource = rememberPressSource()
+        IconButton({ pl.seekToNext() }, Modifier.size(56.dp).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = 36.dp) }
+        val repeatSource = rememberPressSource()
+        IconButton({ pl.repeatMode = (pl.repeatMode + 1) % 3 }, Modifier.size(48.dp).pressScale(repeatSource), interactionSource = repeatSource) {
+            Box(Modifier.popOn(pl.repeatMode)) {
+                MorphIcon(if (pl.repeatMode == Player.REPEAT_MODE_ONE) IconRepeatOne else IconRepeat,
+                    "リピート:" + listOf("オフ", "1曲", "全曲")[pl.repeatMode], size = 28.dp,
+                    tint = if (pl.repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
     Row {
-        TextButton({ pl.shuffleModeEnabled = !pl.shuffleModeEnabled }) { Text("シャッフル " + if (pl.shuffleModeEnabled) "ON" else "OFF") }
-        TextButton({ pl.repeatMode = (pl.repeatMode + 1) % 3 }) { Text("リピート " + listOf("OFF", "1曲", "全曲")[pl.repeatMode]) }
-        TextButton({
+        IconButton({
             val ids = p.getString("fav", "")!!.split(",").filter { it.isNotEmpty() && it != item.mediaId }
             fav = !fav
             p.edit().putString("fav", (if (fav) ids + item.mediaId else ids).joinToString(",")).apply()
-        }) { Text(if (fav) "★" else "☆") }
+        }, Modifier.size(48.dp)) { Box(Modifier.popOn(fav)) { MorphIcon(if (fav) IconStar else IconStarBorder, if (fav) "お気に入り" else "お気に入りに追加", tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) } }
     }
-    TextButton({ vm.tab = "設定"; vm.showPlayer = false }) { Text("GEQ・PEQ設定を開く") }
+    IconButton({ vm.tab = "設定"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconEq, "イコライザー設定", size = 28.dp) }
     SleepStatus()
-    Text("スリープ（分）")
-    Row { listOf(0, 30, 60, 90, 480).forEach { m -> TextButton({ vm.sleep(m) }) { Text(if (m == 0) "解除" else "$m") } } }
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 30, 60, 90, 480).forEach { m -> SleepChip({ vm.sleep(m) }, if (m == 0) "解除" else "${m}分") } }
     val out = ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
     val dsp = listOf("eqOn" to "GEQ", "peqOn" to "PEQ", "rg" to "ReplayGain", "direct" to "Direct向け(DSP無効)")
         .filter { p.getBoolean(it.first, false) }.joinToString { it.second }
@@ -176,26 +200,27 @@ private fun Queue(vm: MainViewModel, rev: Int) {
     if (pl.shuffleModeEnabled) Text("シャッフル中：表示は登録順で、再生順とは異なります", color = StatusColors.warning)
     var confirm by remember { mutableStateOf(false) }
     Row {
-        TextButton({
+        IconButton({
             val t = pl.currentTimeline
             val after = ArrayList<Int>()
             var i = t.getNextWindowIndex(pl.currentMediaItemIndex, Player.REPEAT_MODE_OFF, pl.shuffleModeEnabled)
             while (i != -1) { after.add(i); i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, pl.shuffleModeEnabled) }
             after.sortedDescending().forEach { pl.removeMediaItem(it) }
-        }, enabled = pl.hasNextMediaItem() || pl.currentMediaItemIndex + 1 < pl.mediaItemCount) { Text("この後を削除") }
-        TextButton({ confirm = true }, enabled = items.isNotEmpty()) { Text("すべて削除") }
+        }, Modifier.size(48.dp), enabled = pl.hasNextMediaItem() || pl.currentMediaItemIndex + 1 < pl.mediaItemCount) { Glyph(IconDelete, "この後を削除", size = 28.dp) }
+        IconLabelButton({ confirm = true }, IconDelete, "すべて削除", enabled = items.isNotEmpty())
     }
     if (confirm) AlertDialog({ confirm = false }, title = { Text("キューをすべて削除しますか") },
-        confirmButton = { TextButton({ pl.clearMediaItems(); confirm = false }) { Text("削除") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("やめる") } })
+        confirmButton = { IconLabelButton({ pl.clearMediaItems(); confirm = false }, IconDelete, "すべて削除") },
+        dismissButton = { IconLabelButton({ confirm = false }, IconClose, "やめる") })
     LazyColumn {
         itemsIndexed(items) { i, m ->
             val s = songs[m.mediaId]
             Row(Modifier.fillMaxWidth().clickable { pl.seekTo(i, 0); pl.play() }, verticalAlignment = Alignment.CenterVertically) {
-                Text((if (i == pl.currentMediaItemIndex) "▶ " else "") + (s?.title ?: "曲 ${i + 1}"), Modifier.weight(1f))
-                TextButton({ if (i > 0) pl.moveMediaItem(i, i - 1) }) { Text("↑") }
-                TextButton({ if (i < pl.mediaItemCount - 1) pl.moveMediaItem(i, i + 1) }) { Text("↓") }
-                TextButton({ pl.removeMediaItem(i) }) { Text("削除") }
+                if (i == pl.currentMediaItemIndex) Glyph(IconPlay, "再生中")
+                Text(s?.title ?: "曲 ${i + 1}", Modifier.weight(1f))
+                IconButton({ if (i > 0) pl.moveMediaItem(i, i - 1) }, Modifier.size(48.dp)) { Glyph(IconArrowUp, "上へ", size = 28.dp) }
+                IconButton({ if (i < pl.mediaItemCount - 1) pl.moveMediaItem(i, i + 1) }, Modifier.size(48.dp)) { Glyph(IconArrowDown, "下へ", size = 28.dp) }
+                IconButton({ pl.removeMediaItem(i) }, Modifier.size(48.dp)) { Glyph(IconDelete, "削除", size = 28.dp) }
             }
         }
     }

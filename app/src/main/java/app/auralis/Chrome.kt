@@ -73,7 +73,7 @@ fun SignalPath() {
                 }
             }
         }
-        Text("形式: ${s.first}\n処理: ${s.second}\n機器の実出力レート・BTコーデック: 取得不可", style = MaterialTheme.typography.bodySmall)
+        Text("${s.first} / ${s.second}", style = MaterialTheme.typography.bodySmall)
     }
 }
 
@@ -108,23 +108,27 @@ fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, lift.toInt()) }
         .swipe(up = { vm.showPlayer = true }, down = { lift = 0f; p.edit().remove("miniY").apply() },
             left = { vm.player?.seekToNext() }, right = { vm.player?.seekToPrevious() })
-        .pointerInput(Unit) { detectDragGesturesAfterLongPress(onDragEnd = { p.edit().putFloat("miniY", lift).apply() }) { change, d ->
-            change.consume(); lift = (lift + d.y).coerceIn(-420.dp.toPx(), 0f) } }) {
+        .pointerInput(Unit) { detectDragGesturesAfterLongPress(onDragEnd = { p.edit().putFloat("miniY", lift).apply() }) { change, dragAmount ->
+            change.consume(); lift = (lift + dragAmount.y).coerceIn(-420.dp.toPx(), 0f) } }) {
     Panel {
-        LinearProgressIndicator({ progress }, Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth().clickable { vm.showPlayer = true }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            ArtworkImage(vm.playingId, song?.stamp ?: "", 52.dp)
-            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                Text(song?.title ?: vm.playingTitle ?: "再生中の曲はありません", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(song?.artist ?: "タップで再生画面", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+        // 大きな再生バー: アートワーク(72dp) + 曲名/アーティスト + 右側に再生・次へ。全体タップで再生画面
+        Row(Modifier.fillMaxWidth().heightIn(min = 88.dp).clickable { vm.showPlayer = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            ArtworkImage(vm.playingId, song?.stamp ?: "", 72.dp)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(song?.title ?: vm.playingTitle ?: "再生中の曲はありません", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                Text(song?.artist ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            val prevSource = rememberPressSource()
+            IconButton({ vm.player?.seekToPrevious() }, Modifier.size(48.dp).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = 28.dp) }
+            val playSource = rememberPressSource()
+            IconButton({ vm.player?.toggle() }, Modifier.size(56.dp).pressScale(playSource, 0.94f), interactionSource = playSource) { MorphIcon(if (playing) IconPause else IconPlay, if (playing) "一時停止" else "再生", size = 36.dp) }
+            val nextSource = rememberPressSource()
+            IconButton({ vm.player?.seekToNext() }, Modifier.size(48.dp).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = 28.dp) }
+            val expandSource = rememberPressSource()
+            IconButton(expand, Modifier.size(48.dp).pressScale(expandSource), interactionSource = expandSource) { Glyph(IconExpandLess, "詳細", size = 28.dp) }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            TextButton({ vm.player?.seekToPrevious() }) { Text("⏮\uFE0E 前へ") }
-            Button({ vm.player?.toggle() }) { Text(if (playing) "⏸\uFE0E 一時停止" else "▶\uFE0E 再生") }
-            TextButton({ vm.player?.seekToNext() }) { Text("次へ ⏭\uFE0E") }
-            TextButton(expand) { Text("詳細 ▴") }
-        }
+        // バーの下端に沿う細いプログレス(全面幅)
+        LinearProgressIndicator({ progress }, Modifier.fillMaxWidth().height(3.dp))
     }
     }
 }

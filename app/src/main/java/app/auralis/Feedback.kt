@@ -65,19 +65,19 @@ fun FeedbackPanel() {
     }
 
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        categories.forEachIndexed { i, name -> FilterChip(category == i, { category = i; keep() }, { Text(name) }) }
+        categories.forEachIndexed { i, name -> FilterChip(category == i, { category = i; keep() }, { Text(name) }, modifier = Modifier.heightIn(min = 40.dp)) }
     }
     OutlinedTextField(subject, { subject = it.take(100); keep() }, Modifier.fillMaxWidth(), label = { Text("件名") }, singleLine = true)
     OutlinedTextField(body, { body = it.take(4000); keep() }, Modifier.fillMaxWidth(), label = { Text("詳しい内容（個人情報は書かないでください）") }, minLines = 3)
     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(device, { device = it }); Text("端末の機種とAndroidの版を添付（任意）") }
-    TextButton({ log = p.getString("log", "")!!.take(3000); keep() }) { Text("診断ログを添付（送信前に編集できます）") }
+    IconLabelButton({ log = p.getString("log", "")!!.take(3000); keep() }, IconFile, "診断ログを添付")
     if (log.isNotEmpty()) OutlinedTextField(log, { log = it; keep() }, Modifier.fillMaxWidth().heightIn(max = 160.dp), label = { Text("添付するログ（消せば送りません）") })
     Text("送信先: ${Release.WEB}/issues（誰でも読めます）" + if (Release.FEEDBACK_RELAY.isEmpty()) "。送信にはGitHubアカウントが必要です" else "（中継サーバー経由）",
         style = MaterialTheme.typography.bodySmall)
-    Button({ confirm = true }, enabled = subject.isNotBlank() && body.isNotBlank()) { Text("内容を確認") }
+    IconLabelButton({ confirm = true }, IconCheck, "内容を確認", enabled = subject.isNotBlank() && body.isNotBlank())
     if (status.isNotEmpty()) Text(status)
     if (confirm) AlertDialog({ confirm = false }, title = { Text("この内容を公開の場へ送ります") },
         text = { Text("$title\n\n${text()}", Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = { TextButton({ confirm = false; send() }) { Text("送信") } },
-        dismissButton = { TextButton({ confirm = false }) { Text("戻る") } })
+        confirmButton = { IconLabelButton({ confirm = false; send() }, IconCheck, "送信") },
+        dismissButton = { IconLabelButton({ confirm = false }, IconClose, "戻る") })
 }

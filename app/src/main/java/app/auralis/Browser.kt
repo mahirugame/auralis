@@ -68,13 +68,13 @@ fun BrowseScreen(vm: MainViewModel) {
     if (path.isEmpty()) {
         val roots = remember(refresh) { ctx.contentResolver.persistedUriPermissions.filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }.map { it.uri } }
         Column {
-            Button({ add.launch(null) }) { Text("フォルダを追加（内部・SD・USB）") }
+            IconLabelButton({ add.launch(null) }, IconFolder, "フォルダを追加")
             LazyColumn {
                 items(roots) { uri ->
                     val name = DocumentsContract.getTreeDocumentId(uri).replace("primary:", "内部ストレージ/")
                     ListItem({ Text(name) }, Modifier.clickable { vm.browse = listOf(Crumb(uri, DocumentsContract.getTreeDocumentId(uri), name)) },
-                        leadingContent = { Text("📁") }, trailingContent = {
-                            TextButton({ runCatching { ctx.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; refresh++ }) { Text("解除") } })
+                        leadingContent = { Glyph(IconFolder, "フォルダ") }, trailingContent = {
+                            IconButton({ runCatching { ctx.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }; refresh++ }, Modifier.size(48.dp)) { Glyph(IconClose, "解除", size = 28.dp) } })
                 }
             }
         }
@@ -98,18 +98,18 @@ fun BrowseScreen(vm: MainViewModel) {
     Column {
         Text(path.joinToString(" / ") { it.name }, style = MaterialTheme.typography.labelMedium)
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AssistChip({ vm.browse = path.dropLast(1) }, { Text("⬆ 上へ") })
-            FilterChip(audioOnly, { audioOnly = !audioOnly }, { Text("音楽のみ") })
-            AssistChip({ sort = (sort + 1) % 4 }, { Text("並び: " + listOf("名前", "形式", "サイズ", "更新日")[sort]) })
-            AssistChip({ if (songs.isNotEmpty()) vm.play(songs, 0) }, { Text("すべて再生") })
-            AssistChip({ enqueue(songs) }, { Text("全部キューへ") })
+            IconChip({ vm.browse = path.dropLast(1) }, IconArrowUp, "上へ")
+            FilterChip(audioOnly, { audioOnly = !audioOnly }, { Icon(IconMusicNote, "音楽のみ", Modifier.size(18.dp)); Text("音楽のみ", Modifier.padding(start = 6.dp)) }, modifier = Modifier.heightIn(min = 40.dp))
+            IconChip({ sort = (sort + 1) % 4 }, IconSort, "並び替え:" + listOf("名前", "形式", "サイズ", "更新日")[sort])
+            IconChip({ if (songs.isNotEmpty()) vm.play(songs, 0) }, IconPlay, "すべて再生")
+            IconChip({ enqueue(songs) }, IconQueue, "全部キューへ")
         }
         if (selected.isNotEmpty()) Row {
             val picked = songs.filter { it.id in selected }
             Text("${picked.size}件")
-            TextButton({ vm.play(picked, 0); selected = emptySet() }) { Text("再生") }
-            TextButton({ enqueue(picked); selected = emptySet() }) { Text("キューへ") }
-            TextButton({ selected = emptySet() }) { Text("解除") }
+            IconButton({ vm.play(picked, 0); selected = emptySet() }, Modifier.size(48.dp)) { Glyph(IconPlay, "再生", size = 28.dp) }
+            IconButton({ enqueue(picked); selected = emptySet() }, Modifier.size(48.dp)) { Glyph(IconQueue, "キューへ", size = 28.dp) }
+            IconButton({ selected = emptySet() }, Modifier.size(48.dp)) { Glyph(IconClose, "選択解除", size = 28.dp) }
         }
         if (result == null) Text("読み込み中…")
         result?.exceptionOrNull()?.let { Text("読み込めません: ${it.message}", color = StatusColors.error) }
@@ -121,12 +121,12 @@ fun BrowseScreen(vm: MainViewModel) {
                     if (n.dir) vm.browse = path + Crumb(here.tree, n.id, n.name)
                     else if (selected.isNotEmpty()) flip()
                     else if (n.audio) vm.play(songs, songs.indexOfFirst { it.id == id })
-                }, leadingContent = { Text(if (n.dir) "📁" else if (n.audio) "♪" else "📄") },
+                }, leadingContent = { Glyph(if (n.dir) IconFolder else if (n.audio) IconMusicNote else IconFile, n.name) },
                     trailingContent = {
-                        if (n.dir) TextButton({ scope.launch {
+                        if (n.dir) IconButton({ scope.launch {
                             val found = withContext(Dispatchers.IO) { runCatching { ArrayList<Song>().also { collect(ctx, here.tree, n.id, it) } }.getOrDefault(ArrayList()) }
                             enqueue(found)
-                        } }) { Text("キューへ") }
+                        } }, Modifier.size(48.dp)) { Glyph(IconQueue, "キューへ", size = 28.dp) }
                         else if (selected.isNotEmpty() && n.audio) Checkbox(id in selected, { flip() })
                     })
             }

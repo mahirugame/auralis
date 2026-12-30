@@ -11,9 +11,13 @@ import android.provider.MediaStore.Audio.Media
 import androidx.activity.*
 import androidx.activity.compose.*
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -21,6 +25,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.*
@@ -161,21 +168,55 @@ class MainActivity : ComponentActivity() {
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
         val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { if (it[perms[0]] == true) vm.load() }
         var asked by rememberSaveable { mutableStateOf(false) } // 回転のたびに聞き直さない
-        LaunchedEffect(Unit) { // 1日1回の更新確認
+        var updateFound by remember { mutableStateOf<Updater.Found?>(null) }
+        LaunchedEffect(Unit) { // 起動時の更新確認（1日1回まで、失敗しても表示しない）
             val prefs = getSharedPreferences("state", MODE_PRIVATE)
             prefs.edit().remove("driveKey").apply() // 2.1で入力したキーは使わない。バックアップにも残さない
+            val now = System.currentTimeMillis()
             val last = prefs.getLong("updateChecked", 0)
-            if (prefs.getBoolean("autoUpdate", true) && System.currentTimeMillis() - last > 86_400_000) {
-                prefs.edit().putLong("updateChecked", System.currentTimeMillis()).apply()
+            if (prefs.getBoolean("autoUpdate", true) && now - last > 86_400_000) {
                 val found = withContext(Dispatchers.IO) { runCatching { Updater.check(applicationContext, prefs.getBoolean("betaChannel", true)) }.getOrNull() }
-                if (found != null) toast(applicationContext, "新しい版 ${found.name} があります（設定の「更新」）")
+                if (found != null) {
+                    prefs.edit().putLong("updateChecked", now).apply()
+                    val snoozedTag = prefs.getString("updateSnoozedTag", "") ?: ""
+                    val snoozedUntil = prefs.getLong("updateSnoozedUntil", 0)
+                    val alreadyNotified = prefs.getString("updateNotifiedTag", "") == found.tag
+                    val snoozing = snoozedTag == found.tag && now < snoozedUntil
+                    if (!alreadyNotified && !snoozing) updateFound = found
+                } else {
+                    // 確認できなかった場合は前回の成功時刻を更新しない（次回起動で再試行する）
+                }
             }
+        }
+        updateFound?.let { f ->
+            AlertDialog({ updateFound = null },
+                title = { Text("新しい版 ${f.tag} があります") },
+                text = { Text("GitHubで新しい版が公開されています。ブラウザで開いて確認しますか？\n（自動ではダウンロード・インストールしません）") },
+                confirmButton = { IconLabelButton({
+                    updateFound = null
+                    val prefs2 = getSharedPreferences("state", MODE_PRIVATE)
+                    prefs2.edit().putString("updateNotifiedTag", f.tag).apply()
+                    runCatching {
+                        val url = f.url
+                        val web = if (url.startsWith("${Release.WEB}/releases/download/"))
+                            "${Release.WEB}/releases/tag/${f.tag}" else "${Release.WEB}/releases"
+                        val uri = android.net.Uri.parse(web)
+                        if (uri.host == "github.com") startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri))
+                    }
+                }, IconOpen, "GitHubで見る") },
+                dismissButton = { IconLabelButton({
+                    updateFound = null
+                    val prefs2 = getSharedPreferences("state", MODE_PRIVATE)
+                    prefs2.edit().putString("updateNotifiedTag", f.tag)
+                        .putString("updateSnoozedTag", f.tag)
+                        .putLong("updateSnoozedUntil", System.currentTimeMillis() + 7L * 86_400_000).apply()
+                }, IconClose, "あとで") })
         }
         LaunchedEffect(Unit) { if (!asked || vm.songs.isEmpty() && checkSelfPermission(perms[0]) == android.content.pm.PackageManager.PERMISSION_GRANTED) { asked = true; ask.launch(perms) } }
         val prefs = remember { getSharedPreferences("state", MODE_PRIVATE) }
         var cap by remember { mutableIntStateOf(prefs.getInt("cap", 100)) }
         var query by rememberSaveable { mutableStateOf("") }
-        var playbackExpanded by remember { mutableStateOf(prefs.getBoolean("barExpanded", false)) }
+        var playbackExpanded by rememberSaveable { mutableStateOf(prefs.getBoolean("barExpanded", false)) }
         LaunchedEffect(playbackExpanded) { prefs.edit().putBoolean("barExpanded", playbackExpanded).apply() }
         androidx.activity.compose.BackHandler(vm.tab != "曲") {
             vm.tab = if (vm.tab.startsWith("al=")) "アルバム" else if (vm.tab.startsWith("dir=")) "フォルダ" else if (vm.tab.startsWith("ar=")) "アーティスト"
@@ -185,22 +226,47 @@ class MainActivity : ComponentActivity() {
         val screen = androidx.compose.ui.platform.LocalConfiguration.current
         val wide = Logic.isWide(screen.screenWidthDp, screen.screenHeightDp)
         val compact = screen.screenHeightDp < 480 // 横向きのスマホなど
+        val foldOffset = remember { androidx.compose.animation.core.Animatable(0f) }
+        val foldScope = rememberCoroutineScope()
+        val foldChevron by androidx.compose.animation.core.animateFloatAsState(if (playbackExpanded) 0f else 180f, androidx.compose.animation.core.spring(), label = "foldChevron")
         val playback: @Composable ColumnScope.() -> Unit = {
             if (playbackExpanded) {
-                Box(Modifier.fillMaxWidth().height(28.dp).swipe(down = { playbackExpanded = false }), androidx.compose.ui.Alignment.Center) { Text("━━ 下へスワイプで閉じる", style = MaterialTheme.typography.labelSmall) }
+                val density = LocalDensity.current
+                val closeThresholdPx = with(density) { 120.dp.toPx() }
+                val maxFoldPx = with(density) { 220.dp.toPx() }
+                Box(Modifier.fillMaxWidth().height(48.dp).offset { androidx.compose.ui.unit.IntOffset(0, foldOffset.value.toInt()) }
+                    .pointerInput(Unit) { detectVerticalDragGestures(onDragEnd = {
+                        val close = foldOffset.value > closeThresholdPx
+                        if (close) playbackExpanded = false
+                        foldScope.launch { if (close) foldOffset.snapTo(0f) else foldOffset.animateTo(0f, androidx.compose.animation.core.spring()) }
+                    }) { change, dragAmount -> change.consume(); foldScope.launch { foldOffset.snapTo((foldOffset.value + dragAmount).coerceIn(0f, maxFoldPx)) } } },
+                    androidx.compose.ui.Alignment.Center) { Icon(IconExpandMore, "下へスワイプで閉じる", Modifier.size(24.dp).graphicsLayer { rotationZ = foldChevron }, tint = MaterialTheme.colorScheme.primary) }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton({ playbackExpanded = false }) { Text("再生バーを折りたたむ  ▾") }
+                    val foldSource = rememberPressSource()
+                    IconButton({ playbackExpanded = false }, Modifier.size(48.dp).pressScale(foldSource), interactionSource = foldSource) { Icon(IconExpandMore, "折りたたむ", Modifier.size(28.dp).graphicsLayer { rotationZ = foldChevron }, tint = MaterialTheme.colorScheme.primary) }
                 }
                 Panel { NowPlaying(vm, prefs.getBoolean("simple", false)) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button({ vm.player?.seekToPrevious() }) { Text("前へ") }
-                    Button({ vm.player?.let { if (it.isPlaying) it.pause() else it.play() } }) { Text("再生/停止") }
-                    Button({ vm.player?.seekToNext() }) { Text("次へ") }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                    val prevSource = rememberPressSource()
+                    IconButton({ vm.player?.seekToPrevious() }, Modifier.size(56.dp).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = 36.dp) }
+                    val plNow = vm.player
+                    val playSource = rememberPressSource()
+                    Button({ plNow?.let { if (it.isPlaying) it.pause() else it.play() } }, Modifier.size(64.dp).pressScale(playSource, 0.94f), shape = androidx.compose.foundation.shape.CircleShape, interactionSource = playSource) {
+                        val nowPlaying = plNow?.isPlaying == true
+                        MorphIcon(if (nowPlaying) IconPause else IconPlay, if (nowPlaying) "一時停止" else "再生", tint = MaterialTheme.colorScheme.onPrimary, size = 40.dp)
+                    }
+                    val nextSource = rememberPressSource()
+                    IconButton({ vm.player?.seekToNext() }, Modifier.size(56.dp).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = 36.dp) }
                 }
-                Text("スリープ（分）")
-                Row { listOf(0, 30, 60, 90, 480).forEach { m -> TextButton({ vm.sleep(m) }) { Text(if (m == 0) "解除" else "$m") } } }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 30, 60, 90, 480).forEach { m -> SleepChip({ vm.sleep(m) }, if (m == 0) "解除" else "${m}分") } }
                 Text("音量上限 $cap%")
-                Slider(cap / 100f, { cap = (it * 100).toInt(); prefs.edit().putInt("cap", cap).apply() })
+                Slider(cap / 100f, { cap = (it * 100).toInt(); prefs.edit().putInt("cap", cap).apply() },
+                    colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        activeTickColor = MaterialTheme.colorScheme.primary,
+                        inactiveTickColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
             } else {
                 MiniPlayer(vm) { playbackExpanded = true }
             }
@@ -212,7 +278,8 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f).tabSwipe(vm)) { Library(vm, shown, { query = it }, toggleTheme) }
             if (!wide) {
                 HorizontalDivider()
-                Column(Modifier.heightIn(max = (screen.screenHeightDp * 6 / 10).dp).verticalScroll(rememberScrollState()), content = playback)
+                // 展開時は一覧を押しつぶさず、再生欄が画面下部に収まる高さでスクロールする
+                Column(Modifier.heightIn(max = (screen.screenHeightDp * 45 / 100).dp).verticalScroll(rememberScrollState()).animateContentSize(spring()), content = playback)
             }
             BottomMenu(vm, shown, query) { query = it }
             }
@@ -253,10 +320,19 @@ fun NowPlaying(vm: MainViewModel, simple: Boolean) {
     if (prefs.getBoolean("showInfo", false)) Text("${prefs.getString("mode", "")} ${prefs.getString("src", "")}")
     Row {
         changes.toString() // 切り替えをすぐ表示へ反映
-        TextButton({ vm.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }) { Text(if (vm.player?.shuffleModeEnabled == true) "シャッフルON" else "シャッフル") }
-        TextButton({ vm.player?.let { it.repeatMode = (it.repeatMode + 1) % 3 } }) { Text("リピート:" + listOf("OFF", "1曲", "全曲")[vm.player?.repeatMode ?: 0]) }
+        val shuffleOn = vm.player?.shuffleModeEnabled == true
+        val repeatModeNow = vm.player?.repeatMode ?: 0
+        IconButton({ vm.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled } }, Modifier.size(48.dp)) {
+            Glyph(IconShuffle, "シャッフル" + if (shuffleOn) "オン" else "オフ",
+                tint = if (shuffleOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        IconButton({ vm.player?.let { it.repeatMode = (it.repeatMode + 1) % 3 } }, Modifier.size(48.dp)) {
+            Glyph(if (repeatModeNow == Player.REPEAT_MODE_ONE) IconRepeatOne else IconRepeat,
+                "リピート:" + listOf("オフ", "1曲", "全曲")[repeatModeNow],
+                tint = if (repeatModeNow != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     if (!simple) SeekBar(vm.player)
     SleepStatus()
-    TextButton({ vm.showPlayer = true }) { Text("再生画面を開く") }
+    IconButton({ vm.showPlayer = true }, Modifier.size(48.dp)) { Glyph(IconOpen, "再生画面を開く", size = 28.dp) }
 }

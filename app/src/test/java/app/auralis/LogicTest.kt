@@ -31,4 +31,20 @@ class LogicTest {
     @Test fun oldProfileStillLoads() { assertEquals(6, Logic.profile("true,1,2,3,4,5")!!.first.size) }
     @Test fun peqProfileLoads() { assertEquals(9, Logic.profile("true,0,0,0,0,0,true,100,0,10,1000,0,10,8000,0,10")!!.second.size) }
     @Test fun offloadLabel() { assertEquals("Android AudioTrack / Offload", Logic.backend(true, null)) }
+    @Test fun versionNumericCoreFirst() {
+        assertEquals(true, Logic.isNewer("0.10", "0.2"))
+        assertEquals(true, Logic.isNewer("v0.10-beta", "0.2-beta"))
+        assertEquals(false, Logic.isNewer("0.2", "0.10"))
+        assertEquals(false, Logic.isNewer("0.2-beta", "0.2-beta"))
+    }
+    @Test fun versionPrereleaseRules() {
+        assertEquals(false, Logic.isNewer("0.2-beta", "0.2")) // beta < 正式版
+        assertEquals(true, Logic.isNewer("0.2", "0.2-beta"))
+        assertEquals(true, Logic.isNewer("0.2-beta", "0.1-beta"))
+        assertEquals(true, Logic.isNewer("0.2-beta.2", "0.2-beta.1"))
+        assertEquals(false, Logic.isNewer("0.2-beta.1", "0.2-beta.2"))
+        assertEquals(0, Logic.compareVersion("v0.1-beta", "0.1 Beta"))
+        assertEquals(1, Logic.compareVersion("0.2-beta.2", "0.2-beta.1"))
+        assertEquals(-1, Logic.compareVersion("0.2-beta", "0.2"))
+    }
 }

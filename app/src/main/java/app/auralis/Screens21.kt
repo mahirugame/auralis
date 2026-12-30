@@ -39,7 +39,7 @@ fun EqScreen(vm: MainViewModel) {
                     val e = p.edit().putBoolean("eqOn", true)
                     bands.forEachIndexed { i, hz -> e.putInt("eq$i", Logic.eqPreset(name, hz)) }
                     e.apply(); n++
-                }, { Text(name) })
+                }, { Text(name) }, modifier = Modifier.heightIn(min = 40.dp))
             }
         }
         Row(Modifier.fillMaxWidth().weight(1f).padding(vertical = 8.dp)) {
@@ -59,8 +59,7 @@ fun EqScreen(vm: MainViewModel) {
                 }
             }
         }
-        Text("通常出力にかかります。詳細なパラメトリックEQは設定内にあります", style = MaterialTheme.typography.bodySmall)
-        TextButton({ vm.showEq = false }, Modifier.align(Alignment.CenterHorizontally)) { Text("閉じる") }
+        IconLabelButton({ vm.showEq = false }, IconClose, "閉じる", modifier = Modifier.align(Alignment.CenterHorizontally))
     }
 }
 
@@ -93,7 +92,7 @@ fun AuthenticityCheck(vm: MainViewModel, id: String) {
                 }.getOrElse { "解析できません: ${it.message}" }
             }
         }
-    }) { Text(if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認") }
+    }) { Icon(IconCheck, if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認", Modifier.size(24.dp)); Text(if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認", Modifier.padding(start = 8.dp)) }
     if (result.isNotEmpty()) Text(result)
 }
 
@@ -114,10 +113,10 @@ fun UpdatePanel() {
         message = "確認中…"
         scope.launch { message = withContext(Dispatchers.IO) {
             runCatching { found = Updater.check(ctx, beta); found?.let { "新しい版 ${it.tag}" } ?: "新しい版はありません" }.getOrElse { "確認できません: ${it.message}" } } }
-    }) { Text("更新を確認") }
+    }) { Icon(IconRefresh, "更新を確認", Modifier.size(24.dp)); Text("更新を確認", Modifier.padding(start = 8.dp)) }
     found?.let { f -> Button({
         message = "ダウンロードと検証中…"
         scope.launch { message = withContext(Dispatchers.IO) { runCatching { Updater.install(ctx, Updater.download(ctx, f)) }.getOrElse { "中止しました: ${it.message}" } } }
-    }) { Text("ダウンロードしてインストール") } }
+    }) { Icon(IconSave, "ダウンロードしてインストール", Modifier.size(24.dp)); Text("ダウンロードしてインストール", Modifier.padding(start = 8.dp)) } }
     Text(message)
 }

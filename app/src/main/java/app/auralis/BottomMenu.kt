@@ -6,16 +6,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
-private data class Group(val name: String, val icon: String, val tabs: List<String>)
+private data class Group(val name: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val tabs: List<String>)
 private val groups = listOf(
-    Group("ライブラリ", "♫", listOf("曲", "アルバム", "アーティスト", "ロスレス", "ハイレゾ", "フォルダ")),
-    Group("ファイル", "📁", listOf("ブラウズ")),
-    Group("マイリスト", "★", listOf("お気に入り", "履歴", "リスト")),
-    Group("再生", "▶\uFE0E", listOf("キュー", "就寝")),
-    Group("設定・音質", "⚙\uFE0E", listOf("設定")))
+    Group("ライブラリ", IconMusicNote, listOf("曲", "アルバム", "アーティスト", "ロスレス", "ハイレゾ", "フォルダ")),
+    Group("ファイル", IconFolder, listOf("ブラウズ")),
+    Group("マイリスト", IconStar, listOf("お気に入り", "履歴", "リスト")),
+    Group("再生", IconPlay, listOf("キュー", "就寝")),
+    Group("設定・音質", IconSettings, listOf("設定")))
 
 private fun groupOf(tab: String) = when {
     tab.startsWith("al=") || tab.startsWith("ar=") || tab.startsWith("dir=") -> groups[0]
@@ -32,24 +34,27 @@ fun BottomMenu(vm: MainViewModel, shown: List<Song>, query: String, search: (Str
     Column {
         if (searching || query.isNotEmpty()) OutlinedTextField(query, search, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("曲名・アーティストを検索") },
-            trailingIcon = { TextButton({ search(""); searching = false }) { Text("✕") } })
+            trailingIcon = { IconButton({ search(""); searching = false }, Modifier.size(48.dp)) { Glyph(IconClose, "検索を消す", size = 28.dp) } })
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (group.tabs.size > 1) group.tabs.forEach { t -> FilterChip(t == vm.tab, { open(t) }, { Text(t) }) }
+            if (group.tabs.size > 1) group.tabs.forEach { t -> val chipSource = rememberPressSource(); FilterChip(t == vm.tab, { open(t) }, { Text(t) }, interactionSource = chipSource, modifier = Modifier.heightIn(min = 40.dp).pressScale(chipSource, 0.94f)) }
             if (group == groups[0]) {
-                AssistChip({ searching = true; open("曲") }, { Text("検索") })
+                IconChip({ searching = true; open("曲") }, IconSearch, "検索")
                 val list = when (vm.tab) {
                     "ロスレス" -> shown.filter { vm.formats[it.id]?.lossless == true }
                     "ハイレゾ" -> shown.filter { vm.formats[it.id]?.hiRes == true }
                     else -> shown
                 }
                 val ready = vm.player != null && list.isNotEmpty()
-                AssistChip({ vm.player?.shuffleModeEnabled = false; vm.play(list, 0) }, { Text("すべて再生") }, enabled = ready)
-                AssistChip({ vm.player?.shuffleModeEnabled = true; vm.play(list, list.indices.random()) }, { Text("シャッフル") }, enabled = ready)
+                IconChip({ vm.player?.shuffleModeEnabled = false; vm.play(list, 0) }, IconPlay, "すべて再生", enabled = ready)
+                IconChip({ vm.player?.shuffleModeEnabled = true; vm.play(list, list.indices.random()) }, IconShuffle, "シャッフル", enabled = ready)
             }
         }
         NavigationBar(windowInsets = WindowInsets(0, 0, 0, 0)) {
             groups.forEach { g ->
-                NavigationBarItem(g == group, { if (g != group) open(g.tabs[0]) }, { Text(g.icon) }, label = { Text(g.name, maxLines = 1) })
+                val selected = g == group
+                val iconColor by animateColorAsState(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, label = "navColor")
+                val source = rememberPressSource()
+                NavigationBarItem(selected, { if (g != group) open(g.tabs[0]) }, { Glyph(g.icon, g.name, tint = iconColor) }, label = { Text(g.name, maxLines = 1) }, interactionSource = source, modifier = Modifier.pressScale(source, 0.94f))
             }
         }
     }

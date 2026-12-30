@@ -5,11 +5,13 @@ import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -30,16 +32,16 @@ fun SelectionBar(vm: MainViewModel, list: List<Song>, p: SharedPreferences, pick
     Panel {
         Text("${ids.size}曲を選択中")
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton({ vm.selected = vm.selected + list.map { it.id } }) { Text("全選択") }
-            TextButton({ vm.selected = emptySet() }) { Text("全解除・終了") }
+            IconLabelButton({ vm.selected = vm.selected + list.map { it.id } }, IconCheck, "すべて選択")
+            IconLabelButton({ vm.selected = emptySet() }, IconClose, "選択を解除")
         }
         Row(Modifier.horizontalScroll(rememberScrollState())) {
             val ready = vm.player != null
-            TextButton({ fav(true) }) { Text("お気に入り") }
-            TextButton({ fav(false) }) { Text("解除") }
-            TextButton({ pick(ids) }) { Text("プレイリスト") }
-            TextButton({ vm.player?.addMediaItems(ids.map { mediaItem(it) }); toast(ctx, "キューに追加しました"); changed() }, enabled = ready) { Text("キューに追加") }
-            TextButton({ vm.playNext(ids); toast(ctx, "次に再生します"); changed() }, enabled = ready) { Text("次に再生") }
+            IconLabelButton({ fav(true) }, IconStar, "お気に入り")
+            IconLabelButton({ fav(false) }, IconStarBorder, "お気に入り解除")
+            IconLabelButton({ pick(ids) }, IconPlaylistAdd, "プレイリスト")
+            IconLabelButton({ vm.player?.addMediaItems(ids.map { mediaItem(it) }); toast(ctx, "キューに追加しました"); changed() }, IconQueue, "キューに追加", enabled = ready)
+            IconLabelButton({ vm.playNext(ids); toast(ctx, "次に再生します"); changed() }, IconNext, "次に再生", enabled = ready)
         }
     }
 }
@@ -54,22 +56,25 @@ fun PlaylistPicker(ids: List<String>, p: SharedPreferences, close: () -> Unit) {
         p.edit().putString("pl:${name.trim()}", songs.distinct().joinToString(",")).apply()
         toast(ctx, "「${name.trim()}」を作成しました"); close()
     }
-    AlertDialog(close, confirmButton = { TextButton(close) { Text("閉じる") } }, title = { Text("プレイリストに追加") }, text = {
+    AlertDialog(close, confirmButton = { IconLabelButton(close, IconClose, "閉じる") }, title = { Text("プレイリストに追加") }, text = {
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
             item {
                 OutlinedTextField(name, { name = it }, label = { Text("新しいプレイリスト名") }, singleLine = true)
-                Button({ create(ids) }) { Text("作成して追加") }
-                TextButton({ create(emptyList()) }) { Text("空のリストだけ作成") }
+                IconLabelButton({ create(ids) }, IconAdd, "作成して追加")
+                IconLabelButton({ create(emptyList()) }, IconPlaylistAdd, "空のリストだけ作成")
                 HorizontalDivider()
-                if (lists.isEmpty()) Text("登録済みのリストはありません。上で作成してください")
+                if (lists.isEmpty()) Glyph(IconPlaylistAdd, "リストなし")
             }
             items(lists) { k ->
-                TextButton({
+                Row(Modifier.fillMaxWidth().clickable {
                     val now = LibraryOps.parse(p.getString(k, ""))
                     val next = LibraryOps.add(now, ids)
                     p.edit().putString(k, next.joinToString(",")).apply()
                     toast(ctx, "${k.drop(3)}に${next.size - now.size}曲追加しました"); close()
-                }, Modifier.fillMaxWidth()) { Text(k.drop(3)) }
+                }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(IconQueue, "プレイリスト")
+                    Text(k.drop(3), Modifier.padding(start = 8.dp))
+                }
             }
         }
     })

@@ -56,5 +56,5 @@ fun FirstRunNotice() {
     var show by remember { mutableStateOf(p.getString("safetyAccepted", "") != version) }
     if (show) AlertDialog({}, title = { Text("ご利用の前に") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { SafetyPanel() } },
-        confirmButton = { TextButton({ p.edit().putString("safetyAccepted", version).apply(); show = false }) { Text("確認しました") } })
+        confirmButton = { IconLabelButton({ p.edit().putString("safetyAccepted", version).apply(); show = false }, IconCheck, "確認しました") })
 }

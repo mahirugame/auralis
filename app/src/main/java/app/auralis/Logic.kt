@@ -93,13 +93,41 @@ object Logic {
     /** 100%が1.3の大きさ。0は自動 */
     fun uiScale(saved: Int, widthDp: Int) = if (saved > 0) saved.coerceIn(60, 100) else if (widthDp < 360) 75 else if (widthDp < 600) 85 else 100
     fun isLight(mode: Int, systemDark: Boolean) = if (mode == 0) !systemDark else mode == 1
-    private fun versionKey(s: String): List<Int>? = Regex("(\\d+)\\.(\\d+)(?:\\.(\\d+))?").find(s)?.destructured?.let { (a, b, c) ->
-        listOf(a.toInt(), b.toInt(), c.toIntOrNull() ?: 0, if (s.contains("beta", true)) 0 else 1) }
-    /** "v0.1-beta" と "0.1 Beta" は同じ版。正式版はBeta版より新しい */
+    /**
+     * 版の比較キー。数値部分を先に比べ、次にプレリリース区分（beta < 正式版）、
+     * 最後にプレリリース番号（beta.2 > beta.1）を比べる。
+     * 例: 0.10 > 0.2、0.2-beta < 0.2、0.2-beta > 0.1-beta、0.2-beta.2 > 0.2-beta.1。
+     * "v0.1-beta" と "0.1 Beta" は同じ版として扱う。
+     */
+    private fun versionKey(s: String): List<Int>? {
+        val m = Regex("""(\d+)\.(\d+)(?:\.(\d+))?""").find(s) ?: return null
+        val (a, b, c) = m.destructured
+        val rest = s.substring(m.range.last + 1).lowercase()
+        val betaNum = Regex("""beta[.-]?(\d+)""").find(s.lowercase())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        val alphaNum = Regex("""alpha[.-]?(\d+)""").find(s.lowercase())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        val rcNum = Regex("""rc[.-]?(\d+)""").find(s.lowercase())?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        // 区分: alpha(0) < beta(1) < rc(2) < 正式版(3)。番号は区分内で比較する
+        val stage = when {
+            "alpha" in rest -> 0
+            "beta" in rest -> 1
+            "rc" in rest -> 2
+            else -> 3
+        }
+        val stageNum = when (stage) { 0 -> alphaNum; 1 -> betaNum; 2 -> rcNum; else -> 0 }
+        return listOf(a.toInt(), b.toInt(), c.toIntOrNull() ?: 0, stage, stageNum)
+    }
+    /** candidate が current より新しい版かどうか */
     fun isNewer(candidate: String, current: String): Boolean {
         val a = versionKey(candidate) ?: return false
         val b = versionKey(current) ?: return false
         return a.indices.firstOrNull { a[it] != b[it] }?.let { a[it] > b[it] } ?: false
+    }
+    /** 2つの版文字列の比較（新しい方が正） */
+    fun compareVersion(x: String, y: String): Int {
+        val a = versionKey(x) ?: return -1
+        val b = versionKey(y) ?: return 1
+        for (i in a.indices) { if (a[i] != b[i]) return if (a[i] > b[i]) 1 else -1 }
+        return 0
     }
     fun cap(maxSteps: Int, percent: Int) = maxSteps * percent.coerceIn(0, 100) / 100
     fun dim(afterMin: Int, elapsedMs: Long): Float {

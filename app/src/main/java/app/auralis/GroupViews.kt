@@ -38,8 +38,8 @@ fun GroupHeader(vm: MainViewModel, name: String, songs: List<Song>) {
         }
         val ready = vm.player != null && songs.isNotEmpty()
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({ vm.player?.shuffleModeEnabled = false; vm.play(songs, 0) }, Modifier.weight(1f), enabled = ready) { Text("再生") }
-            FilledTonalButton({ vm.player?.shuffleModeEnabled = true; vm.play(songs, songs.indices.random()) }, Modifier.weight(1f), enabled = ready) { Text("シャッフル") }
+            Button({ vm.player?.shuffleModeEnabled = false; vm.play(songs, 0) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready) { Icon(IconPlay, "再生", Modifier.size(24.dp)); Text("再生", Modifier.padding(start = 8.dp)) }
+            FilledTonalButton({ vm.player?.shuffleModeEnabled = true; vm.play(songs, songs.indices.random()) }, Modifier.weight(1f).heightIn(min = 48.dp), enabled = ready) { Icon(IconShuffle, "シャッフル", Modifier.size(24.dp)); Text("シャッフル", Modifier.padding(start = 8.dp)) }
         }
     }
 }
@@ -50,7 +50,7 @@ fun FolderList(shown: List<Song>, open: (String) -> Unit) {
     val folders = remember(shown) { shown.filter { it.folder.isNotEmpty() }.groupBy { it.folder }.toList().sortedBy { Logic.folderLabel(it.first) } }
     LazyColumn {
         items(folders, key = { it.first }) { (path, songs) ->
-            ListItem({ Text(Logic.folderLabel(path)) }, Modifier.clickable { open(path) }, supportingContent = { Text("${songs.size}曲") }, leadingContent = { Text("📁") })
+            ListItem({ Text(Logic.folderLabel(path)) }, Modifier.clickable { open(path) }, supportingContent = { Text("${songs.size}曲") }, leadingContent = { Glyph(IconFolder, "フォルダ") })
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
     }
