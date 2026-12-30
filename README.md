@@ -61,3 +61,4 @@ JDK 17、Android SDK 36、NDK、CMake 3.22。`./gradlew testDebugUnitTest lintDe
 
 ## ライセンス
 本体（Auralis）は **Apache License 2.0**（Copyright 2026 mahiru）です。Apache-2.0は改変版をオープンソースにする義務を設けず、特許ライセンス条項（第3条）を含みます。第三者ライブラリはそれぞれのライセンスを維持したまま同梱します。LGPLのライブラリは、利用するアプリ全体を自動的にLGPLにしませんが、配布時にはライセンス通知・ライセンス本文の同梱・ライブラリのソース入手方法の案内・改変／再リンクに関する条件を満たす必要があります。FFmpegKitはJamaisMagic版MAIN 6.1.4（`io.github.jamaismagic.ffmpeg:ffmpeg-kit-main-full-16kb:6.1.4`、LGPL-3.0。バイナリ実物検証済み）を使用します。ソース入手先は https://github.com/JamaisMagic/ffmpeg-kit-16KB です。詳細は THIRD_PARTY_NOTICES.md と licenses/ を参照してください。ランチャーアイコンは開発者（mahirugame）がAIで生成したものです。
+このアプリはaiによって作成されました。問題が起きないように何重にもチェックをかけていますが、重大な問題がのこっている可能性があります。特にdacへの出力時は不安定になりやすいので、何か問題があればアプリ内のご意見・不具合報告、またはIssuesにお願いします。
