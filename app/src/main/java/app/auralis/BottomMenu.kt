@@ -21,7 +21,7 @@ private val groups = listOf(
 
 private fun groupOf(tab: String) = when {
     tab.startsWith("al=") || tab.startsWith("ar=") || tab.startsWith("dir=") -> groups[0]
-    tab.startsWith("pl:") -> groups[1]
+    tab.startsWith("pl:") -> groups[2]
     else -> groups.firstOrNull { tab in it.tabs } ?: groups[0]
 }
 

@@ -113,15 +113,16 @@ fun Modifier.swipe(up: () -> Unit = {}, down: () -> Unit = {}, left: () -> Unit 
 @Composable
 fun IndexBar(titles: List<String>, state: LazyListState) {
     val starts = remember(titles) { Logic.sectionStarts(titles) }
+    val startIndices = remember(starts) { starts.map { it.second } }
     val scope = rememberCoroutineScope()
     var touching by remember { mutableStateOf(false) }
-    val current = Logic.sectionAt(starts.map { it.second }, state.firstVisibleItemIndex)
+    val current by remember(startIndices) { derivedStateOf { Logic.sectionAt(startIndices, state.firstVisibleItemIndex) } }
     Column(Modifier.width(32.dp).fillMaxHeight().pointerInput(starts) {
         awaitEachGesture {
             var change = awaitFirstDown()
             touching = true
             while (change.pressed) {
-                val index = Logic.dragIndex(starts.map { it.second }, titles.size, change.position.y / size.height)
+                val index = Logic.dragIndex(startIndices, titles.size, change.position.y / size.height)
                 scope.launch { state.scrollToItem(index) }
                 change.consume()
                 change = awaitPointerEvent().changes.first()

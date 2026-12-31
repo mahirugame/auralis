@@ -84,7 +84,18 @@ private fun routedDevice(ctx: Context): String {
     val types = am.getAudioDevicesForAttributes(android.media.AudioAttributes.Builder()
         .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()).map { it.type }
     val names = am.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).filter { it.type in types }.map { d ->
-        val kind = when (d.type) { 2 -> "本体スピーカー"; 3, 4 -> "有線"; 8, 26, 27 -> "Bluetooth"; 11, 12, 22 -> "USB"; else -> "その他" }
+        val kind = when (d.type) {
+            android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "本体スピーカー"
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "有線"
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> "Bluetooth"
+            android.media.AudioDeviceInfo.TYPE_USB_DEVICE,
+            android.media.AudioDeviceInfo.TYPE_USB_ACCESSORY,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET -> "USB"
+            else -> "その他"
+        }
         "$kind: ${d.productName}"
     }.distinct()
     return names.joinToString().ifEmpty { "出力先: 取得不可" }

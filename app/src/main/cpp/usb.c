@@ -4,6 +4,7 @@
 #include <pthread.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include <sys/resource.h>
 #define RING (1<<23)
 #define NX 4
@@ -12,11 +13,12 @@ static libusb_context *ctx; static libusb_device_handle *h;
 static struct libusb_transfer *xf[NX], *fbx;
 static unsigned char ring[RING], buf[NX][NP*3072], fbb[64];
 static size_t rd, wr; static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_t th; static volatile int run, paused, active; static long long played;
+static pthread_mutex_t ctrl_mx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_t th; static _Atomic int run, paused, active; static long long played;
 static int acn = -1, ifn, frame, rate, pps, maxp, sub, ch, raw; static double fpp, acc;
 static int devres, mono2; static uint32_t seed = 1;
-static int lens[NX], threaded, dop, phase, errors;
-static volatile int broken; static size_t verified; static int prevs[2], jumps[2], seen;
+static int lens[NX], threaded, dop, phase; static _Atomic int errors;
+static _Atomic int broken; static size_t verified; static int prevs[2], jumps[2], seen;
 /* 形式の取り違えはノイズになる。振幅が半分を超えて急変する割合が高ければ異常(1)、合格(2) */
 static int guard(int32_t v) {
     int c = mono2 ? 0 : seen & 1;
@@ -43,14 +45,13 @@ static size_t fill(unsigned char *d, size_t n) {
     }
     return take;
 }
-static volatile int broken; /* 転送が失われた */
 
 static void LIBUSB_CALL done(struct libusb_transfer *t) {
     int i = (int)(intptr_t)t->user_data, total = 0;
     if (t->status == LIBUSB_TRANSFER_NO_DEVICE) broken = 1;
     else if (t->status == LIBUSB_TRANSFER_ERROR || t->status == LIBUSB_TRANSFER_STALL) { if (++errors > 64) broken = 1; }
     else errors = 0;
-    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { active--; return; }
+    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); return; }
     pthread_mutex_lock(&mx);
     played += lens[i]; lens[i] = 0;
     for (int p = 0; p < NP; p++) {
@@ -61,12 +62,12 @@ static void LIBUSB_CALL done(struct libusb_transfer *t) {
     }
     pthread_mutex_unlock(&mx);
     t->length = total;
-    if (libusb_submit_transfer(t)) { active--; broken = 1; }
+    if (libusb_submit_transfer(t)) { atomic_fetch_sub(&active, 1); broken = 1; }
 }
 static void LIBUSB_CALL feedback(struct libusb_transfer *t) {
-    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { active--; return; }
+    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); return; }
     struct libusb_iso_packet_descriptor *d = &t->iso_packet_desc[0];
-    if (d->actual_length >= 3) {
+    if (t->status == LIBUSB_TRANSFER_COMPLETED && d->status == LIBUSB_TRANSFER_COMPLETED && d->actual_length >= 3) {
         uint32_t v = fbb[0] | fbb[1] << 8 | fbb[2] << 16;
         if (d->actual_length == 4) v |= (uint32_t)fbb[3] << 24;
         double f = d->actual_length == 4 ? v / 65536.0 : v / 16384.0;
@@ -74,7 +75,7 @@ static void LIBUSB_CALL feedback(struct libusb_transfer *t) {
         double nominal = (double)rate / pps;
         if (f > nominal * 0.9 && f < nominal * 1.1) fpp = f;
     }
-    if (libusb_submit_transfer(t)) active--;
+    if (libusb_submit_transfer(t)) atomic_fetch_sub(&active, 1);
 }
 static void *loop(void *a) {
     struct timeval tv = {0, 100000};
@@ -83,7 +84,8 @@ static void *loop(void *a) {
     return a;
 }
 static void stop(void) {
-    if (!h) return;
+    pthread_mutex_lock(&ctrl_mx);
+    if (!h) { pthread_mutex_unlock(&ctrl_mx); return; }
     run = 0;
     for (int i = 0; i < NX; i++) if (xf[i]) libusb_cancel_transfer(xf[i]);
     if (fbx) libusb_cancel_transfer(fbx);
@@ -96,6 +98,7 @@ static void stop(void) {
     if (acn >= 0) libusb_release_interface(h, acn);
     acn = -1;
     libusb_close(h); h = NULL; libusb_exit(ctx); ctx = NULL;
+    pthread_mutex_unlock(&ctrl_mx);
 }
 static unsigned char units[256][24];
 static int set_clock(int id, int ac, unsigned char *r, int depth) {
@@ -121,18 +124,19 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
     stop();
     libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
     if (libusb_init(&ctx)) return -1;
-    if (libusb_wrap_sys_device(ctx, fd, &h)) { libusb_exit(ctx); h = NULL; return -2; }
+    if (libusb_wrap_sys_device(ctx, fd, &h)) { libusb_exit(ctx); ctx = NULL; h = NULL; return -2; }
+    int err = -3;
     struct libusb_config_descriptor *c;
     if (libusb_get_active_config_descriptor(libusb_get_device(h), &c)) goto fail0;
     memset(units, 0, sizeof units);
-    int err = -3, bres = 0, link = 0, one_rate = 0, ac = -1, clock = -1, alt = -1, uac2 = 0, ep = 0, fbep = 0, interval = 1, best = 0;
+    int bres = 0, link = 0, one_rate = 0, ac = -1, clock = -1, alt = -1, uac2 = 0, ep = 0, fbep = 0, interval = 1, best = 0;
     for (int i = 0; i < c->bNumInterfaces; i++)
         for (int a = 0; a < c->interface[i].num_altsetting; a++) {
             const struct libusb_interface_descriptor *d = &c->interface[i].altsetting[a];
             if (d->bInterfaceClass != 1) continue;
             const unsigned char *x = d->extra, *end = x + d->extra_length;
             int v2 = d->bInterfaceProtocol == 0x20, ss = 0, res = 0, nch = 0, pcm = 0, rawfmt = 0, term = 0, nrate = -1, has = 0;
-            for (; x + 3 <= end && x[0] >= 3; x += x[0]) {
+            for (; x + 3 <= end && x[0] >= 3 && x + x[0] <= end; x += x[0]) {
                 if (x[1] != 0x24) continue;
                 if (d->bInterfaceSubClass == 1) {
                     ac = d->bInterfaceNumber;
@@ -141,9 +145,10 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
                 else if (x[2] == 1) {
                     if (x[0] >= 4) term = x[3];
                     if (v2 && x[0] >= 11) { pcm = x[6] & 1; rawfmt = x[9] & 0x80; nch = x[10]; }
-                    else if (!v2) pcm = x[5] == 1 && x[6] == 0;
+                    else if (!v2 && x[0] >= 7) pcm = x[5] == 1 && x[6] == 0;
                 } else if (x[2] == 2) {
-                    if (v2) { ss = x[4]; res = x[5]; } else {
+                    if (v2 && x[0] >= 6) { ss = x[4]; res = x[5]; }
+                    else if (!v2 && x[0] >= 7) {
                         nch = x[4]; ss = x[5]; res = x[6];
                         if (x[0] >= 8) { nrate = x[7]; for (int k = 0; k < x[7] && 10 + 3 * k < x[0]; k++)
                             if ((x[8 + 3*k] | x[9 + 3*k] << 8 | x[10 + 3*k] << 16) == hz) has = 1; }
@@ -167,6 +172,7 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
                     ((p->bmAttributes & 0x30) == 0x10 || p->bEndpointAddress == synch)) in = p->bEndpointAddress;
             }
             if (!out) continue;
+            if (iv < 1 || iv > 16) continue;
             int per = (libusb_get_device_speed(libusb_get_device(h)) >= LIBUSB_SPEED_HIGH ? 8000 : 1000) >> (iv - 1);
             if (per <= 0 || (hz + per - 1) / per * channels * ss > (mp > 3072 ? 3072 : mp)) continue;
             best = ss; bres = res; ifn = d->bInterfaceNumber; alt = d->bAlternateSetting; ep = out; fbep = in; interval = iv; maxp = mp > 3072 ? 3072 : mp; uac2 = v2; link = term; one_rate = nrate == 1 && has;
@@ -189,7 +195,8 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
         if (libusb_control_transfer(h, 0xA2, 0x81, 0x0100, ep, g, 3, 1000) == 3 && memcmp(g, r, 3)) { err = -8; goto fail1; }
     }
     int high = libusb_get_device_speed(libusb_get_device(h)) >= LIBUSB_SPEED_HIGH;
-    pps = (high ? 8000 : 1000) >> (interval - 1);
+    int shift = interval < 1 ? 0 : interval > 16 ? 15 : interval - 1;
+    pps = (high ? 8000 : 1000) >> shift;
     rate = hz; ch = channels; sub = best; devres = bres > 0 && bres <= 8 * best ? bres : 8 * best; raw = mode == 1; dop = mode == 2; phase = 0; errors = 0; frame = sub * ch; fpp = (double)hz / pps; acc = 0;
     if (pps <= 0 || (hz + pps - 1) / pps * frame > maxp) { err = -9; goto fail1; }
     rd = wr = 0; verified = 0; seen = jumps[0] = jumps[1] = 0; played = 0; paused = 1; run = 1; active = 0; broken = 0;
@@ -200,14 +207,14 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
         int total = 0;
         for (int p = 0; p < NP; p++) { xf[i]->iso_packet_desc[p].length = (int)fpp * frame; total += (int)fpp * frame; }
         fill(buf[i], total / frame); xf[i]->length = total;
-        if (libusb_submit_transfer(xf[i])) broken = 1; else active++;
+        if (libusb_submit_transfer(xf[i])) broken = 1; else atomic_fetch_add(&active, 1);
     }
     if (fbep && !broken) {
         if (!(fbx = libusb_alloc_transfer(1))) broken = 1;
         else {
             libusb_fill_iso_transfer(fbx, h, fbep, fbb, high ? 4 : 3, 1, feedback, NULL, 1000);
             fbx->iso_packet_desc[0].length = high ? 4 : 3;
-            if (libusb_submit_transfer(fbx)) broken = 1; else active++;
+            if (libusb_submit_transfer(fbx)) broken = 1; else atomic_fetch_add(&active, 1);
         }
     }
     if (!broken && !pthread_create(&th, NULL, loop, NULL)) threaded = 1;
@@ -227,9 +234,11 @@ J(jint, open)(JNIEnv *e, jobject o, jint fd, jint hz, jint c, jint bits, jint mo
 J(void, close)(JNIEnv *e, jobject o) { stop(); }
 J(void, pause)(JNIEnv *e, jobject o, jboolean p) { paused = p; }
 J(void, flush)(JNIEnv *e, jobject o) {
+    pthread_mutex_lock(&ctrl_mx);
     pthread_mutex_lock(&mx); rd = wr; verified = wr; seen = jumps[0] = jumps[1] = 0; played = 0; memset(lens, 0, sizeof lens); pthread_mutex_unlock(&mx);
     /* 送信済みの古い音を取り消す。コールバックが無音/新しいデータで再送する */
     for (int i = 0; h && i < NX; i++) if (xf[i]) libusb_cancel_transfer(xf[i]);
+    pthread_mutex_unlock(&ctrl_mx);
 }
 J(jlong, played)(JNIEnv *e, jobject o) {
     pthread_mutex_lock(&mx); long long v = played; pthread_mutex_unlock(&mx); return v;
@@ -249,9 +258,14 @@ J(jint, write)(JNIEnv *e, jobject o, jobject bb, jint off, jint len, jint in, jb
     const unsigned char *s = base + off;
     int used = 0;
     pthread_mutex_lock(&mx);
-    while (used + in <= len && RING - (wr - rd) >= (size_t)(sub * (mono2 + 1)) && wr - rd < (size_t)(rate / 2) * frame) {
+    if (frame <= 0 || sub <= 0) { pthread_mutex_unlock(&mx); return -1; }
+    while (!broken && used + in <= len && RING - (wr - rd) >= (size_t)(sub * (mono2 + 1)) && wr - rd < (size_t)(rate / 2) * frame) {
         int32_t v = 0;
-        if (isFloat) { float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; break; } v = f >= 1 ? INT32_MAX : f <= -1 ? INT32_MIN : (int32_t)(f * 2147483648.0f); }
+        if (isFloat) {
+            float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; break; }
+            double scaled = (double)f * 2147483648.0;
+            v = scaled >= (double)INT32_MAX ? INT32_MAX : scaled <= (double)INT32_MIN ? INT32_MIN : (int32_t)scaled;
+        }
         /* 入力幅に合わせて左寄せする。16bit入力を24/32bit枠へ送るときの振幅不一致（ノイズの主因候補）を防ぐ */
         else for (int k = 0; k < in; k++) v |= (uint32_t)s[used + k] << (8 * (4 - in + k));
         /* 追加の左寄せは不要(上のループで既に32bit枠へ左寄せ済み)。二重シフトは符号付きUBSanエラーと24/32bit枠での無音化を招くため除去 */
@@ -260,7 +274,7 @@ J(jint, write)(JNIEnv *e, jobject o, jobject bb, jint off, jint len, jint in, jb
         if (gain >= 0 && gain < 1 && !raw && !dop) v = (int32_t)(v * (double)gain);
         /* 桁が失われる場合だけTPDFディザ。そうでなければ値をそのまま送る */
         /* gain=1で桁落ちも無い場合はディザしない（二重ディザによる低レベルノイズを避ける） */
-        if (!raw && !dop && devres < 32 && ((gain >= 0 && gain < 1) || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
+        if (!raw && !dop && devres > 0 && devres < 32 && ((gain >= 0 && gain < 1) || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
             int64_t lsb = (int64_t)1 << (32 - devres), q = v;
             seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; int64_t a = seed % lsb;
             seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; q += a - (int64_t)(seed % lsb) + lsb / 2;

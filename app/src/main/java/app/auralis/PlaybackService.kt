@@ -15,7 +15,7 @@ class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile var running = false
         /** 日付単位の自動確認が実行中かどうか（画面側と共有して二重確認を防ぐ） */
-        @Volatile var dailyCheckRunning = false
+        val dailyCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
@@ -29,6 +29,7 @@ class PlaybackService : MediaSessionService() {
     private var fails = 0
     private var lastVol = -1
     private var eq: android.media.audiofx.Equalizer? = null
+    private var silentTrack: AudioTrack? = null
     private val notification by lazy { PlaybackNotification(this) { prefs.getBoolean("notifDetail", true) } }
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val changed = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
@@ -46,8 +47,8 @@ class PlaybackService : MediaSessionService() {
     private fun renderers() = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink = UsbSink(context,
             androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(prefs.getBoolean("float", false) || prefs.getBoolean("direct", false))
-                .setAudioProcessors(if (prefs.getBoolean("direct", false)) arrayOf<androidx.media3.common.audio.AudioProcessor>()
+                .setEnableFloatOutput(Logic.enableFloatOutput(prefs.getBoolean("float", false), prefs.getBoolean("direct", false), prefs.getBoolean("usb", false)))
+                .setAudioProcessors(if (Logic.bypassPeq(prefs.getBoolean("float", false), prefs.getBoolean("direct", false), prefs.getBoolean("usb", false))) arrayOf<androidx.media3.common.audio.AudioProcessor>()
                     else arrayOf<androidx.media3.common.audio.AudioProcessor>(ParametricEq(prefs)))
                 .setAudioTrackBufferSizeProvider(androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
                     .setMinPcmBufferDurationUs(if (prefs.getBoolean("bigBuf", false)) 2_000_000 else 250_000)
@@ -198,6 +199,7 @@ class PlaybackService : MediaSessionService() {
             }
         }
     }
+    private val usbSys: android.content.BroadcastReceiver = usb
     private val noisy = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) {
             if (!prefs.getBoolean("usb", false)) return // OFFの時はExoPlayerが処理する
@@ -213,23 +215,40 @@ class PlaybackService : MediaSessionService() {
     private val dateChanged = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) {
             if (i.action != Intent.ACTION_DATE_CHANGED) return
-            if (dailyCheckRunning) return
-            dailyCheckRunning = true
-            Thread {
-                try {
-                    runCatching {
-                        val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
-                        if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
-                            Updater.check(applicationContext, prefs.getBoolean("betaChannel", true))
-                            // 成功（新しい版の有無にかかわらず）したときだけその日を記録する
-                            prefs.edit().putLong("updateChecked", System.currentTimeMillis())
-                                .putString("updateCheckedDate", today).apply()
+            if (!dailyCheckRunning.compareAndSet(false, true)) return
+            try {
+                Thread {
+                    try {
+                        runCatching {
+                            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+                            if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                                val found = Updater.check(applicationContext, prefs.getBoolean("betaChannel", true))
+                                val doneAt = System.currentTimeMillis()
+                                val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
+                                // 成功（新しい版の有無にかかわらず）したときだけその日を記録する
+                                val ed = prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday)
+                                if (found != null && Logic.shouldRecordPendingUpdate(
+                                        found.tag,
+                                        prefs.getString("updateNotifiedTag", ""),
+                                        prefs.getString("updateSnoozedTag", ""),
+                                        prefs.getLong("updateSnoozedUntil", 0),
+                                        doneAt
+                                    )) {
+                                    ed.putString("updatePendingTag", found.tag)
+                                        .putString("updatePendingUrl", found.url)
+                                        .putString("updatePendingSha", found.sha256)
+                                        .putString("updatePendingName", found.name)
+                                }
+                                ed.apply()
+                            }
                         }
+                    } finally {
+                        dailyCheckRunning.set(false)
                     }
-                } finally {
-                    dailyCheckRunning = false
-                }
-            }.start()
+                }.start()
+            } catch (_: Throwable) {
+                dailyCheckRunning.set(false)
+            }
         }
     }
     private fun shizuku(state: String) { prefs.edit().putString("shizuku", state).apply(); log("Shizuku $state") }
@@ -254,9 +273,15 @@ class PlaybackService : MediaSessionService() {
                                                  config: androidx.media3.exoplayer.audio.AudioSink.AudioTrackConfig) {
                 val enc = when (config.encoding) { 2 -> "16bit"; 4 -> "32bit float"; else -> "encoding ${config.encoding}" }
                 val capable = if (Build.VERSION.SDK_INT >= 29) runCatching {
-                    AudioTrack.isDirectPlaybackSupported(AudioFormat.Builder().setSampleRate(config.sampleRate)
-                        .setEncoding(config.encoding).setChannelMask(config.channelConfig).build(),
-                        android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
+                    val fmt = AudioFormat.Builder().setSampleRate(config.sampleRate)
+                        .setEncoding(config.encoding).setChannelMask(config.channelConfig).build()
+                    val aa = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        AudioManager.getDirectPlaybackSupport(fmt, aa) != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED
+                    } else {
+                        @Suppress("DEPRECATION")
+                        AudioTrack.isDirectPlaybackSupported(fmt, aa)
+                    }
                 }.getOrNull() else null
                 prefs.edit().putInt("outRate", config.sampleRate).putInt("outBits", when (config.encoding) { 2 -> 16; 21 -> 24; 4, 22 -> 32; else -> 0 })
                     .putString("out", "${config.sampleRate}Hz $enc")
@@ -266,16 +291,32 @@ class PlaybackService : MediaSessionService() {
         val ids = prefs.getString("queue", "").orEmpty().split(",").filter { it.isNotEmpty() }
         if (ids.isNotEmpty()) {
             // 壊れた曲がキューに残っていると起動のたびに同じ場所で落ちるため、復元前に弾く
-            val valid = AudioFiles.playableIds(this, ids)
-            if (valid.size != ids.size) {
-                val kept = Logic.resumeState(valid.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
-                if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
-            }
-            val restored = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
-            if (restored != null) {
-                player.setMediaItems(restored.ids.map { named(it) }, restored.index, restored.positionMs)
-                player.prepare()
+            if (ids.none { it.startsWith("content:") || it.startsWith("file:") }) {
+                val restored = Logic.resumeState(ids.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                if (restored != null) {
+                    player.setMediaItems(restored.ids.map { named(it) }, restored.index, restored.positionMs)
+                    player.prepare()
+                }
+            } else {
+                val targetPlayer = player
+                val savedIndex = prefs.getInt("index", 0)
+                val savedPos = prefs.getLong("pos", 0)
+                Thread {
+                    val valid = AudioFiles.playableIds(this@PlaybackService, ids)
+                    handler.post {
+                        if (!running || player !== targetPlayer || targetPlayer.mediaItemCount > 0) return@post
+                        if (valid.size != ids.size) {
+                            val kept = Logic.resumeState(valid.joinToString(","), savedIndex, savedPos)
+                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                        }
+                        val restored = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                        if (restored != null) {
+                            targetPlayer.setMediaItems(restored.ids.map { named(it) }, restored.index, restored.positionMs)
+                            targetPlayer.prepare()
+                        }
+                    }
+                }.start()
             }
         }
         player.addListener(object : Player.Listener {
@@ -287,7 +328,10 @@ class PlaybackService : MediaSessionService() {
             }
             override fun onIsPlayingChanged(isPlaying: Boolean) = save()
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) gate.onUserRequest()
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
+                    gate.onUserRequest()
+                    fails = 0
+                }
                 save()
                 val id = item?.mediaId ?: return
                 val h = prefs.getString("history", "").orEmpty().split(",").filter { it.isNotEmpty() && it != id }
@@ -403,24 +447,37 @@ class PlaybackService : MediaSessionService() {
                 }
             override fun onPlaybackResumption(s: MediaSession, c: MediaSession.ControllerInfo):
                     com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
-                // 壊れた曲が残っているキューを再開すると同じ場所で落ちるため、先に弾く
-                val savedIds = prefs.getString("queue", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty)
-                val validIds = AudioFiles.playableIds(this@PlaybackService, savedIds)
-                if (validIds.size != savedIds.size) {
-                    val kept = Logic.resumeState(validIds.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
-                    if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                    else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
-                }
-                val resume = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
-                    ?: return Futures.immediateFailedFuture(IllegalStateException("再開できるキューがない"))
-                val current = resume.ids[resume.index]
-                val need = if (Build.VERSION.SDK_INT >= 33 && current.startsWith("v")) android.Manifest.permission.READ_MEDIA_VIDEO
-                    else Logic.audioReadPermissionName(Build.VERSION.SDK_INT)
-                val persisted = contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
-                if (!Logic.canRead(current, checkSelfPermission(need) == android.content.pm.PackageManager.PERMISSION_GRANTED, persisted))
-                    return Futures.immediateFailedFuture(SecurityException("音声ファイルの読み取り権限がありません"))
-                return Futures.immediateFuture(MediaSession.MediaItemsWithStartPosition(
-                    resume.ids.map { named(it) }, resume.index, resume.positionMs))
+                val future = com.google.common.util.concurrent.SettableFuture.create<MediaSession.MediaItemsWithStartPosition>()
+                Thread {
+                    runCatching {
+                        // 壊れた曲が残っているキューを再開すると同じ場所で落ちるため、先に弾く
+                        val savedIds = prefs.getString("queue", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty)
+                        val validIds = AudioFiles.playableIds(this@PlaybackService, savedIds)
+                        if (validIds.size != savedIds.size) {
+                            val kept = Logic.resumeState(validIds.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                        }
+                        val resume = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                        if (resume == null) {
+                            future.setException(IllegalStateException("再開できるキューがない"))
+                            return@runCatching
+                        }
+                        val current = resume.ids[resume.index]
+                        val need = if (Build.VERSION.SDK_INT >= 33 && current.startsWith("v")) android.Manifest.permission.READ_MEDIA_VIDEO
+                            else Logic.audioReadPermissionName(Build.VERSION.SDK_INT)
+                        val persisted = contentResolver.persistedUriPermissions.filter { it.isReadPermission }.map { it.uri.toString() }.toSet()
+                        if (!Logic.canRead(current, checkSelfPermission(need) == android.content.pm.PackageManager.PERMISSION_GRANTED, persisted)) {
+                            future.setException(SecurityException("音声ファイルの読み取り権限がありません"))
+                            return@runCatching
+                        }
+                        handler.post {
+                            if (!running) future.setException(IllegalStateException("サービス終了済み"))
+                            else future.set(MediaSession.MediaItemsWithStartPosition(resume.ids.map { named(it) }, resume.index, resume.positionMs))
+                        }
+                    }.onFailure { future.setException(it) }
+                }.start()
+                return future
             }
             override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>) =
                 Futures.immediateFuture(items.map { named(it.mediaId) }.toMutableList())
@@ -432,10 +489,17 @@ class PlaybackService : MediaSessionService() {
         if (left > 0) sleepAt = SystemClock.elapsedRealtime() + left
         handler.post(tick)
         prepareExternal()
-        val f = android.content.IntentFilter("app.auralis.USB").apply {
+        // アプリ内部のUSB許可コールバックは RECEIVER_NOT_EXPORTED で外部なりすましを防ぐ
+        androidx.core.content.ContextCompat.registerReceiver(this, usb,
+            android.content.IntentFilter("app.auralis.USB"),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        // 保護システムブロードキャストは内部ブロードキャストと分離して登録（API 33+ では RECEIVER_NOT_EXPORTED で受信可能）
+        val usbSysFilter = android.content.IntentFilter().apply {
             addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED)
-            addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED) }
-        androidx.core.content.ContextCompat.registerReceiver(this, usb, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+            addAction(android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        androidx.core.content.ContextCompat.registerReceiver(this, usbSys, usbSysFilter,
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         androidx.core.content.ContextCompat.registerReceiver(this, noisy, android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         androidx.core.content.ContextCompat.registerReceiver(this, dateChanged, android.content.IntentFilter(Intent.ACTION_DATE_CHANGED),
@@ -498,26 +562,47 @@ class PlaybackService : MediaSessionService() {
 
     /** 起動直後にイヤホンのPLAYを受けられるようにする(再生はしない) */
     private fun prepareExternal() {
-        if (player.mediaItemCount == 0) {
+        if (player.mediaItemCount > 0) {
+            playSilentTrack()
+            return
+        }
+        val targetPlayer = player
+        val histIds = prefs.getString("history", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty)
+        Thread {
             // 履歴に壊れた曲が残っていると起動直後に落ちるため、検証してから使う
-            var ids = AudioFiles.playableIds(this, prefs.getString("history", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty))
+            var ids = AudioFiles.playableIds(this@PlaybackService, histIds)
             if (ids.isEmpty()) ids = runCatching {
                 contentResolver.query(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "is_music != 0", null, "title")
                     ?.use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }.orEmpty()
             }.getOrDefault(emptyList())
-            if (ids.isEmpty()) return
-            player.setMediaItems(ids.map { named(it) }); player.prepare()
-        }
+            handler.post {
+                if (!running || player !== targetPlayer) return@post
+                if (targetPlayer.mediaItemCount == 0) {
+                    if (ids.isEmpty()) return@post
+                    targetPlayer.setMediaItems(ids.map { named(it) }); targetPlayer.prepare()
+                }
+                playSilentTrack()
+            }
+        }.start()
+    }
+    private fun playSilentTrack() {
         if (player.isPlaying || am.isMusicActive) return
         // Androidは最後に音を出したアプリへメディアキーを送る。無音を0.5秒だけ出す
         runCatching {
+            silentTrack?.let { runCatching { it.release() } }; silentTrack = null
             val silence = ShortArray(24000)
             val track = AudioTrack.Builder()
                 .setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
                 .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(silence.size * 2).build()
+            silentTrack = track
             track.write(silence, 0, silence.size); track.play()
-            handler.postDelayed({ track.release() }, 600)
+            handler.postDelayed({
+                if (silentTrack === track) {
+                    runCatching { track.release() }
+                    silentTrack = null
+                }
+            }, 600)
         }.onFailure { log("メディアキー登録に失敗 $it") }
     }
 
@@ -547,7 +632,10 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         running = false
         save(); handler.removeCallbacksAndMessages(null); am.unregisterAudioDeviceCallback(devices)
-        unregisterReceiver(usb); unregisterReceiver(noisy); runCatching { unregisterReceiver(dateChanged) }; rikka.shizuku.Shizuku.removeBinderReceivedListener(alive); rikka.shizuku.Shizuku.removeBinderDeadListener(dead)
+        silentTrack?.let { runCatching { it.release() } }; silentTrack = null
+        runCatching { unregisterReceiver(usb) }; runCatching { unregisterReceiver(usbSys) }
+        runCatching { unregisterReceiver(noisy) }; runCatching { unregisterReceiver(dateChanged) }
+        rikka.shizuku.Shizuku.removeBinderReceivedListener(alive); rikka.shizuku.Shizuku.removeBinderDeadListener(dead)
         eq?.release(); prefs.unregisterOnSharedPreferenceChangeListener(changed); session.release(); player.release(); super.onDestroy()
     }
 }

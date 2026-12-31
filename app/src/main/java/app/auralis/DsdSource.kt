@@ -107,22 +107,32 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
         val out = java.io.File(ctx.cacheDir, "pcm32_${src.toString().hashCode()}_$size.wav")
         if (!out.exists()) {
             ctx.cacheDir.listFiles { f -> f.name.startsWith("pcm32_") && !f.name.startsWith("pcm32_tmp_") }?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
-            ctx.cacheDir.listFiles { f -> f.name.startsWith("pcm32_tmp_") && System.currentTimeMillis() - f.lastModified() > 3_600_000 }
+            ctx.cacheDir.listFiles { f -> Logic.isStaleDsdTemp(f.name, System.currentTimeMillis() - f.lastModified()) }
                 ?.forEach { it.delete() } // 中断で残ったもの
             val tmp = java.io.File(ctx.cacheDir, "pcm32_tmp_${System.nanoTime()}.wav")
             // content:// はFFmpegKitのSAF変換に頼らず、キャッシュへコピーしてパスで渡す
             // （クラス初期化で失敗する端末でも変換できるようにするため）
-            val input = if (src.scheme == "content") {
-                val tmpIn = java.io.File(ctx.cacheDir, "pcm32_in_${System.nanoTime()}.bin")
-                ctx.contentResolver.openInputStream(src)?.use { i -> tmpIn.outputStream().use { o -> i.copyTo(o) } }
-                    ?: throw java.io.IOException("入力を開けません")
-                tmpIn.path
-            } else src.path ?: throw java.io.IOException("入力パスがありません")
-            val args = mutableListOf("-y", "-i", input, "-vn", "-c:a", "pcm32_s32le")
-            if (dst) args += listOf("-ar", "176400")
-            args += tmp.path
-            val s = FFmpegKit.executeWithArguments(args.toTypedArray())
-            if (!ReturnCode.isSuccess(s.returnCode) || !tmp.renameTo(out)) { tmp.delete(); throw java.io.IOException("FFmpeg変換に失敗") }
+            var tmpIn: java.io.File? = null
+            try {
+                val input = if (src.scheme == "content") {
+                    val f = java.io.File(ctx.cacheDir, "pcm32_in_${System.nanoTime()}.bin")
+                    tmpIn = f
+                    ctx.contentResolver.openInputStream(src)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                        ?: throw java.io.IOException("入力を開けません")
+                    f.path
+                } else src.path ?: throw java.io.IOException("入力パスがありません")
+                val args = Logic.dsdConvertArgs(input, tmp.path, dst)
+                val s = FFmpegKit.executeWithArguments(args.toTypedArray())
+                if (!ReturnCode.isSuccess(s.returnCode) || !tmp.renameTo(out)) {
+                    tmp.delete()
+                    throw java.io.IOException("FFmpeg変換に失敗")
+                }
+            } catch (e: Exception) {
+                tmp.delete()
+                throw e
+            } finally {
+                tmpIn?.delete()
+            }
         }
         return Uri.fromFile(out)
     }

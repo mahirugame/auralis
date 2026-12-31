@@ -1,3 +1,11 @@
+## Auralis 0.4.5-beta
+試験公開版です。**安全性と動作はすべての端末で確認されていません。** 利用前にREADMEの検証状況をご確認ください。
+- 修正: FFmpegKit 6.1.4 同梱の `libavdevice.so` / `libavdevice_neon.so` で `PLATFORM_hid_*` 未定義シンボルにより `dlopen` が失敗する問題を、最小スタブ（`LIBAVDEVICE_60` の10シンボル提供）への置換で解消しました。これにより「ハイレゾが本物か確認」および FFmpeg 変換経路のロード失敗を防ぎます（実機未検証）
+- 修正: `DsdSource` の FFmpeg 変換エンコーダ指定の誤記（`pcm32_s32le`）を正しい `pcm_s32le` に修正し、残った一時ファイル（`pcm32_tmp_` / `pcm32_in_`）と `AuthenticityCheck` の一時ファイルの後始末を追加しました
+- 修正: 音量・USB direct 出力の安全性を強化しました。`usb` 許可がオフのときは `direct` 設定がオンでも標準出力へ float 出力をかけない形に整理し、float/direct 時の PEQ バイパス、ハードウェア音量ボタンによる USB PCM 音量（dB）の `cap%` 上限クランプ、ミュート遷移時の `flush` 1回化、`usb.c` のスレッド安全・境界チェック・float→int32 演算の安全性改善を行いました
+- 修正: バックグラウンド更新確認とサービスを改善しました。`ACTION_DATE_CHANGED` で見つかった更新を保持して次回起動時に通知する連携、重複確認の `AtomicBoolean` 化、`UpdateService` の通知文言上書き防止・終了時 `ongoing` 解除・API 35+ `onTimeout` 対応、`Updater` / `Feedback` の接続・ストリーム解放、API 31+ USB 許可 PendingIntent の `setPackage` 付与を行いました
+- 修正: 再生キュー復元・再開・ブラウズ追加・外部ファイル/選択ファイルのプローブを非同期化し、UI スレッドでの固まりを抑えました。API 33+ の Direct 再生判定移行、CSV インポートの二重 `pl:` キー整理、`probeOk` キャッシュ上限（500件）、`BottomMenu` の `pl:` タブ強調、`FirstRunNotice` と `UpdateNotice` の重複表示回避、各種リソース解放と安全キャストを追加しました
+- 既知の制限: 32ビットABI（armeabi-v7a、x86）の `libc++_shared.so` の16KBアライメント未対応は上流 AAR 固定のため継続しています。実機での再生・USB DAC・Bluetooth・更新の動作確認は未実施です
 ## Auralis 0.4.4-beta
 試験公開版です。**安全性と動作はすべての端末で確認されていません。** 利用前にREADMEの検証状況をご確認ください。
 - 修正: GitHub CIのlintチェックで失敗していた問題を直しました（音量ボタン対応の `dispatchKeyEvent` に対する RestrictedApi エラー3件への抑制注釈の追加。動作への影響はありません）
@@ -30,7 +38,7 @@
 
 ### 未検証事項と制限事項
 - 本ソフトウェアは試験公開版（Beta）です。無保証で提供されます。利用は自己責任です。
-- Lintはビルド環境の制約により未検証です。MAIN版FFmpegKitでのDSD変換・音声抽出・通常再生は実機で確認されていません。
+- Lint（`:app:lintDebug`）は 0 errors で確認済みですが、MAIN版FFmpegKitでのDSD変換・音声抽出・通常再生は実機で確認されていません。
 - Bluetooth再生・操作と音量上限の動作は実機で未検証です。音量は小さい状態から始めてください。
 - USB直接出力（DoP・ネイティブDSD含む）は設定で許可した場合のみ動作します。既定はオフで、Android標準のUSBオーディオで再生します。
 - 32ビットABI（armeabi-v7a、x86）の `libc++_shared.so` は16KBアライメント未対応です（64ビットABIは16KB対応済み）。

@@ -76,7 +76,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                             val e = p.edit()
                             // pl:付きで残っていた旧キーと同じ表示名のリストは、正規キーへ統合してから旧キーを消す（曲は失わない）
                             val oldKeys = p.all.keys.filter { it.startsWith("pl:") }
-                            for (k in oldKeys) if (k in r.lists.keys.map { LibraryOps.keyFor(it) }) e.remove(k)
+                            for (k in Logic.cleanPlaylistKeys(oldKeys, r.lists.keys)) e.remove(k)
                             for ((name, ids) in r.lists) e.putString(LibraryOps.keyFor(name), ids.joinToString(","))
                             e.apply(); version++
                             val createdText = if (r.created.isEmpty()) "なし" else r.created.joinToString("、")
@@ -204,8 +204,8 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             var zoom by remember { mutableFloatStateOf(p.getInt("uiScale", 0).toFloat()) }
             Text("表示サイズ: " + if (zoom == 0f) "自動" else "${zoom.toInt()}%（100%が最大）")
             Slider(if (zoom == 0f) 85f else zoom, { zoom = it }, valueRange = 60f..100f,
-                onValueChangeFinished = { p.edit().putInt("uiScale", zoom.toInt()).apply(); (ctx as android.app.Activity).recreate() })
-            IconLabelButton({ p.edit().remove("uiScale").apply(); (ctx as android.app.Activity).recreate() }, IconRefresh, "自動に戻す")
+                onValueChangeFinished = { p.edit().putInt("uiScale", zoom.toInt()).apply(); (ctx as? android.app.Activity)?.recreate() })
+            IconLabelButton({ p.edit().remove("uiScale").apply(); (ctx as? android.app.Activity)?.recreate() }, IconRefresh, "自動に戻す")
             }
             Group("音質・EQ") {
             Caution("EQで持ち上げると音が割れたり大きくなったりします。音量を下げてから調整してください")
@@ -260,7 +260,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             }
             Text("USB: ${p.getString("usbState", "-")}")
             IconLabelButton({ flip("float") }, IconVolume, "float出力:" + if (p.getBoolean("float", false)) "オン" else "オフ", tint = if (p.getBoolean("float", false)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("float出力の変更はアプリの完全再起動後に反映。float時はパラメトリックEQ無効")
+            Text("float出力の変更は再構築または再起動後に反映。float出力時・Direct向け出力時はパラメトリックEQ無効", style = MaterialTheme.typography.bodySmall)
             }
             Group("再生") {
             Caution("音量上限やスリープタイマーは未検証です。安全装置として頼らないでください")
@@ -268,9 +268,10 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             listOf("offload" to "Offload再生", "bigBuf" to "大きいバッファ", "bit" to "USBビットパーフェクト要求(Android14+/16bit)",
                 "simple" to "再生画面を簡易表示", "showArtist" to "アーティスト名を表示",
                 "showInfo" to "形式情報を表示", "jumpGuard" to "急な音量上昇で一時停止",
-                "direct" to "Direct向け出力(DSPなし・float)", "autoResume" to "DAC再接続後に自動で再生再開").forEach { (k, label) ->
+                "direct" to "Direct向け出力(DSPなし・USB直接出力許可時のみfloat)", "autoResume" to "DAC再接続後に自動で再生再開").forEach { (k, label) ->
                 IconLabelButton({ flip(k) }, IconSettings, "$label:" + if (p.getBoolean(k, false)) "オン" else "オフ", tint = if (p.getBoolean(k, false)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Text("※Direct向け出力がONでも「DAC direct出力を許可」がOFFのときは、本体出力へfloatを強制しません。Direct向け出力・float出力時はPEQ無効。", style = MaterialTheme.typography.bodySmall)
             Text("USB状態: ${p.getString("bitState", "-")}（EQ・ReplayGainはOFFに）。Offload/バッファは再起動後に反映")
             var dim by remember(n) { mutableFloatStateOf(p.getInt("dimMin", 0).toFloat()) }
             Text("タイマー開始から${dim.toInt()}分後にアプリ音量を半分へ（0=しない）")
@@ -280,13 +281,18 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             n.toString() // 切替で描き直す
             val open = androidx.activity.compose.rememberLauncherForActivityResult(
                 androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く
-                val audio = uris.filter { AudioFiles.isAudioUri(ctx, it) && AudioFiles.hasAudioBody(ctx, it) }
-                val rejected = uris.size - audio.size
-                audio.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                if (audio.isNotEmpty()) vm.play(audio.map { Song(it.toString(), "", "") }, 0)
-                if (rejected > 0) toast(ctx, "音声ファイルではない $rejected 件を再生しませんでした")
-                else if (uris.isNotEmpty()) toast(ctx, "音声ファイルを開きました")
+                if (uris.isEmpty()) return@rememberLauncherForActivityResult
+                scope.launch {
+                    // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く（メインスレッドを止めない）
+                    val audio = withContext(Dispatchers.IO) {
+                        uris.filter { AudioFiles.isAudioUri(ctx, it) && AudioFiles.hasAudioBody(ctx, it) }
+                    }
+                    val rejected = uris.size - audio.size
+                    audio.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                    if (audio.isNotEmpty()) vm.play(audio.map { Song(it.toString(), "", "") }, 0)
+                    if (rejected > 0) toast(ctx, "音声ファイルではない $rejected 件を再生しませんでした")
+                    else toast(ctx, "音声ファイルを開きました")
+                }
             }
             IconLabelButton({ open.launch(arrayOf("*/*")) }, IconFile, "ファイルを開く")
             val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
@@ -318,8 +324,9 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             val me = ComponentName(ctx, Admin::class.java)
             var active by remember { mutableStateOf(dpm.isAdminActive(me)) }
             var started by remember { mutableLongStateOf(0L) }
-            val owner = ctx as ComponentActivity
-            DisposableEffect(Unit) {
+            val owner = ctx as? ComponentActivity
+            DisposableEffect(owner) {
+                if (owner == null) return@DisposableEffect onDispose {}
                 val observer = LifecycleEventObserver { _, ev -> if (ev == Lifecycle.Event.ON_RESUME) active = dpm.isAdminActive(me) }
                 // 解除はonDisabledの後で反映されるため少し待って再取得
                 val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
@@ -347,10 +354,15 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Text("Androidへの出力: ${p.getString("out", "-")}（機器の実出力とは異なる場合あり）")
             val am = ctx.getSystemService(AudioManager::class.java)
             val direct = if (android.os.Build.VERSION.SDK_INT >= 29) runCatching {
-                android.media.AudioTrack.isDirectPlaybackSupported(
-                    android.media.AudioFormat.Builder().setSampleRate(96000).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
-                        .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).build(),
-                    android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
+                val fmt = android.media.AudioFormat.Builder().setSampleRate(96000).setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_OUT_STEREO).build()
+                val aa = android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    AudioManager.getDirectPlaybackSupport(fmt, aa) != AudioManager.DIRECT_PLAYBACK_NOT_SUPPORTED
+                } else {
+                    @Suppress("DEPRECATION")
+                    android.media.AudioTrack.isDirectPlaybackSupported(fmt, aa)
+                }
             }.getOrNull()?.toString() ?: "不明" else "Android 9では取得不可"
             val dsp = listOf("eqOn" to "GEQ", "peqOn" to "PEQ", "rg" to "ReplayGain").filter { p.getBoolean(it.first, false) }.joinToString { it.second }
             Text("DSP設定: ${dsp.ifEmpty { "すべてOFF" }}\nDirect対応(96kHz/16bit): $direct\n端末で再生中の音声ストリーム数: ${am.activePlaybackConfigurations.size}\nBluetoothコーデック: Shizuku音声診断で参照")
@@ -368,8 +380,9 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
 
 @Composable
 private fun Night(vm: MainViewModel) {
-    val window = (LocalContext.current as android.app.Activity).window
-    DisposableEffect(Unit) {
+    val window = (LocalContext.current as? android.app.Activity)?.window
+    DisposableEffect(window) {
+        if (window == null) return@DisposableEffect onDispose {}
         fun light(v: Float) { window.attributes = window.attributes.apply { screenBrightness = v } }
         light(0.02f); onDispose { light(-1f) }
     }
@@ -386,9 +399,15 @@ private fun shizukuDiag(): String = runCatching {
     m.isAccessible = true
     listOf("audio", "bluetooth_manager").joinToString("\n") { name ->
         val proc = m.invoke(null, arrayOf("dumpsys", name), null, null) as Process
-        proc.inputStream.bufferedReader().useLines { lines ->
-            lines.filter { Regex("(?i)STREAM_MUSIC|codec|volume index|a2dp").containsMatchIn(it) }.take(30).toList().joinToString("\n")
-        }.also { proc.destroy() }
+        val errThread = Thread { runCatching { proc.errorStream.bufferedReader().use { it.readText() } } }.apply { start() }
+        try {
+            proc.inputStream.bufferedReader().useLines { lines ->
+                lines.filter { Regex("(?i)STREAM_MUSIC|codec|volume index|a2dp").containsMatchIn(it) }.take(30).toList().joinToString("\n")
+            }
+        } finally {
+            proc.destroy()
+            errThread.join(1000)
+        }
     }
 }.getOrElse { "診断できません: ${it.message}" }
 
@@ -396,6 +415,15 @@ private fun shell(vararg cmd: String): String = runCatching {
     val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
     m.isAccessible = true
     val proc = m.invoke(null, arrayOf(*cmd), null, null) as Process
-    val out = proc.inputStream.bufferedReader().readText()
-    "終了コード ${proc.waitFor()} $out"
+    val errBuf = StringBuilder()
+    val errThread = Thread { runCatching { proc.errorStream.bufferedReader().use { errBuf.append(it.readText()) } } }.apply { start() }
+    try {
+        val out = proc.inputStream.bufferedReader().use { it.readText() }
+        val code = proc.waitFor()
+        errThread.join(3000)
+        val err = errBuf.toString().trim()
+        "終了コード $code ${listOf(out.trim(), err).filter { it.isNotEmpty() }.joinToString(" / ")}"
+    } finally {
+        proc.destroy()
+    }
 }.getOrElse { "実行できません: ${it.message}" }

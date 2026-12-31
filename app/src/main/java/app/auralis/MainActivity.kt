@@ -42,9 +42,13 @@ data class Song(val id: String, val title: String, val artist: String, val album
 }
 
 fun mediaItem(id: String) = if (id.startsWith("content:") || id.startsWith("file:")) MediaItem.Builder().setMediaId(id).setUri(id).build()
-    else MediaItem.Builder().setMediaId(id).setUri(ContentUris.withAppendedId(
-    if (id.startsWith("v")) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else Media.EXTERNAL_CONTENT_URI,
-    id.removePrefix("v").toLong())).build()
+    else {
+        val num = Logic.parseMediaStoreId(id)
+        val uri = if (num == null) android.net.Uri.EMPTY else ContentUris.withAppendedId(
+            if (id.startsWith("v")) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else Media.EXTERNAL_CONTENT_URI,
+            num)
+        MediaItem.Builder().setMediaId(id).setUri(uri).build()
+    }
 
 class MusicRepository(private val app: Application) {
     fun videos(): List<Song> = runCatching {
@@ -70,13 +74,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var playingTitle by mutableStateOf<String?>(null)
     private var pending: android.net.Uri? = null
     fun openExternal(uri: android.net.Uri) {
-        // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く
-        if (!AudioFiles.isAudioUri(getApplication(), uri) || !AudioFiles.hasAudioBody(getApplication(), uri)) {
-            toast(getApplication(), "音声ファイルではないため再生できません")
-            return
+        viewModelScope.launch {
+            // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く（メインスレッドを止めない）
+            val ok = withContext(Dispatchers.IO) {
+                AudioFiles.isAudioUri(getApplication(), uri) && AudioFiles.hasAudioBody(getApplication(), uri)
+            }
+            if (!ok) {
+                toast(getApplication(), "音声ファイルではないため再生できません")
+                return@launch
+            }
+            if (player == null) { pending = uri; return@launch }
+            play(listOf(Song(uri.toString(), uri.lastPathSegment ?: "外部ファイル", "")), 0); showPlayer = true
         }
-        if (player == null) { pending = uri; return }
-        play(listOf(Song(uri.toString(), uri.lastPathSegment ?: "外部ファイル", "")), 0); showPlayer = true
     }
     var tab by mutableStateOf("曲")
     var playingId by mutableStateOf<String?>(null); private set
@@ -104,6 +113,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         scan = viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<Application>()
             val cache = app.getSharedPreferences("probe", 0)
+            val ed = cache.edit()
+            var dirty = 0
             val found = HashMap<String, AudioProbe.Info>()
             list.forEachIndexed { i, s ->
                 ensureActive()
@@ -116,9 +127,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             b.array()
                         }
                     }
-                }.getOrDefault(AudioProbe.Info()).also { cache.edit().putString(key, it.encode()).apply() }
+                }.getOrDefault(AudioProbe.Info()).also { ed.putString(key, it.encode()); dirty++ }
+                if (dirty >= 100) { ed.apply(); dirty = 0 }
                 if (i % 100 == 99) { val part = HashMap(found); withContext(Dispatchers.Main) { formats = part; scanning = "解析中 ${i + 1}/${list.size}" } }
             }
+            if (dirty > 0) ed.apply()
             withContext(Dispatchers.Main) { formats = found; scanning = "" }
         }
     }
@@ -148,8 +161,10 @@ class MainActivity : ComponentActivity() {
             }
             AuralisTheme(light) { Surface(Modifier.fillMaxSize()) {
                 Screen(toggleTheme = { mode = (mode + 1) % 3; p.edit().putInt("themeMode", mode).putBoolean("light", mode == 1).apply() })
-                FirstRunNotice()
-                UpdateNotice()
+                val currentVersion = remember { packageManager.getPackageInfo(packageName, 0).versionName ?: "" }
+                var firstRunShowing by remember { mutableStateOf(p.getString("safetyAccepted", "") != currentVersion) }
+                FirstRunNotice(onAccepted = { firstRunShowing = false })
+                UpdateNotice(firstRunShowing = firstRunShowing)
             } } }
     }
 
@@ -168,8 +183,8 @@ class MainActivity : ComponentActivity() {
             val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
             val next = Logic.volumeStep(cur, delta, max, prefs.getInt("cap", 100))
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, next, 0)
-            if (prefs.getBoolean("usb", false)) {
-                val db = (prefs.getInt("usbDb", -30) + delta * 3).coerceIn(-60, 0)
+            if (prefs.getBoolean("usb", false) && prefs.getBoolean("usbActive", false)) {
+                val db = Logic.usbDbStep(prefs.getInt("usbDb", -30), delta, prefs.getInt("cap", 100))
                 prefs.edit().putInt("usbDb", db).apply()
             }
             return true
@@ -209,27 +224,42 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
             if (intent.action != android.content.Intent.ACTION_DATE_CHANGED) return
             val app = context.applicationContext
-            Thread {
-                if (PlaybackService.dailyCheckRunning) return@Thread
-                PlaybackService.dailyCheckRunning = true
-                try {
-                    runCatching {
-                        val prefs = app.getSharedPreferences("state", MODE_PRIVATE)
-                        val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
-                        if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
-                            Updater.check(app, prefs.getBoolean("betaChannel", true))
-                            // 成功（新しい版の有無にかかわらず）したときだけその日を記録する。
-                            // 失敗時は記録せず、その日中に次回起動・再開で再試行できる。
-                            prefs.edit().putLong("updateChecked", System.currentTimeMillis())
-                                .putString("updateCheckedDate", today).apply()
-                            // 通知・スヌーズの既存フローは画面側の起動時確認に任せるため、
-                            // ここでは「確認済み日」だけを記録する（found は破棄する）
+            if (!PlaybackService.dailyCheckRunning.compareAndSet(false, true)) return
+            try {
+                Thread {
+                    try {
+                        runCatching {
+                            val prefs = app.getSharedPreferences("state", MODE_PRIVATE)
+                            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+                            if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                                val found = Updater.check(app, prefs.getBoolean("betaChannel", true))
+                                val doneAt = System.currentTimeMillis()
+                                val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
+                                // 成功（新しい版の有無にかかわらず）したときだけその日を記録する。
+                                // 失敗時は記録せず、その日中に次回起動・再開で再試行できる。
+                                val ed = prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday)
+                                if (found != null && Logic.shouldRecordPendingUpdate(
+                                        found.tag,
+                                        prefs.getString("updateNotifiedTag", ""),
+                                        prefs.getString("updateSnoozedTag", ""),
+                                        prefs.getLong("updateSnoozedUntil", 0),
+                                        doneAt
+                                    )) {
+                                    ed.putString("updatePendingTag", found.tag)
+                                        .putString("updatePendingUrl", found.url)
+                                        .putString("updatePendingSha", found.sha256)
+                                        .putString("updatePendingName", found.name)
+                                }
+                                ed.apply()
+                            }
                         }
+                    } finally {
+                        PlaybackService.dailyCheckRunning.set(false)
                     }
-                } finally {
-                    PlaybackService.dailyCheckRunning = false
-                }
-            }.start()
+                }.start()
+            } catch (_: Throwable) {
+                PlaybackService.dailyCheckRunning.set(false)
+            }
         }
     }
     override fun onDestroy() {
@@ -253,10 +283,29 @@ class MainActivity : ComponentActivity() {
         // 設定で自動確認が OFF のときは確認しない。自動ダウンロード・自動インストールはしない。
         suspend fun runDailyCheck() {
             val prefs = getSharedPreferences("state", MODE_PRIVATE)
-            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+            val now = System.currentTimeMillis()
+            // ACTION_DATE_CHANGED 経路で保存された未通知の更新があれば拾い上げる
+            val pendingTag = prefs.getString("updatePendingTag", null)
+            if (!pendingTag.isNullOrEmpty() && prefs.getBoolean("autoUpdate", true)) {
+                val pendingUrl = prefs.getString("updatePendingUrl", null)
+                val pendingSha = prefs.getString("updatePendingSha", null)
+                val pendingName = prefs.getString("updatePendingName", null)
+                if (!pendingUrl.isNullOrEmpty() && !pendingName.isNullOrEmpty() &&
+                    Logic.shouldRecordPendingUpdate(
+                        pendingTag,
+                        prefs.getString("updateNotifiedTag", ""),
+                        prefs.getString("updateSnoozedTag", ""),
+                        prefs.getLong("updateSnoozedUntil", 0),
+                        now
+                    )) {
+                    if (updateFound == null) updateFound = Updater.Found(pendingUrl, pendingSha, pendingTag, pendingName)
+                } else {
+                    prefs.edit().remove("updatePendingTag").remove("updatePendingUrl").remove("updatePendingSha").remove("updatePendingName").apply()
+                }
+            }
+            val today = Logic.localDateKey(now, java.util.TimeZone.getDefault().id)
             if (!Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) return
-            if (PlaybackService.dailyCheckRunning) return
-            PlaybackService.dailyCheckRunning = true
+            if (!PlaybackService.dailyCheckRunning.compareAndSet(false, true)) return
             try {
                 val result = withContext(Dispatchers.IO) {
                     runCatching { Updater.check(applicationContext, prefs.getBoolean("betaChannel", true)) }
@@ -267,7 +316,8 @@ class MainActivity : ComponentActivity() {
                 // 同じ日に二度確認しない。開始日との差は最大でネットワーク待ち分のみ）
                 val doneAt = System.currentTimeMillis()
                 val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
-                prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday).apply()
+                prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday)
+                    .remove("updatePendingTag").remove("updatePendingUrl").remove("updatePendingSha").remove("updatePendingName").apply()
                 if (found != null) {
                     val snoozedTag = prefs.getString("updateSnoozedTag", "") ?: ""
                     val snoozedUntil = prefs.getLong("updateSnoozedUntil", 0)
@@ -276,7 +326,7 @@ class MainActivity : ComponentActivity() {
                     if (!alreadyNotified && !snoozing) updateFound = found
                 }
             } finally {
-                PlaybackService.dailyCheckRunning = false
+                PlaybackService.dailyCheckRunning.set(false)
             }
         }
         LaunchedEffect(Unit) { // 起動時の更新確認（日付単位で1日1回まで、失敗しても表示しない）
@@ -306,7 +356,8 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { IconLabelButton({
                     updateFound = null
                     val prefs2 = getSharedPreferences("state", MODE_PRIVATE)
-                    prefs2.edit().putString("updateNotifiedTag", f.tag).apply()
+                    prefs2.edit().putString("updateNotifiedTag", f.tag)
+                        .remove("updatePendingTag").remove("updatePendingUrl").remove("updatePendingSha").remove("updatePendingName").apply()
                     runCatching {
                         val url = f.url
                         val web = if (url.startsWith("${Release.WEB}/releases/download/"))
@@ -320,7 +371,8 @@ class MainActivity : ComponentActivity() {
                     val prefs2 = getSharedPreferences("state", MODE_PRIVATE)
                     prefs2.edit().putString("updateNotifiedTag", f.tag)
                         .putString("updateSnoozedTag", f.tag)
-                        .putLong("updateSnoozedUntil", System.currentTimeMillis() + 7L * 86_400_000).apply()
+                        .putLong("updateSnoozedUntil", System.currentTimeMillis() + 7L * 86_400_000)
+                        .remove("updatePendingTag").remove("updatePendingUrl").remove("updatePendingSha").remove("updatePendingName").apply()
                 }, IconClose, "あとで") })
         }
         LaunchedEffect(Unit) { if (!asked || vm.songs.isEmpty() && checkSelfPermission(perms[0]) == android.content.pm.PackageManager.PERMISSION_GRANTED) { asked = true; ask.launch(perms) } }

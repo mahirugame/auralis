@@ -20,6 +20,7 @@ APKを配布する場合は、LGPLの全文同梱と、該当ライブラリの�
 - ライセンス全文: LGPL-3.0全文を `licenses/LGPL-3.txt`、GPL-3.0全文を `licenses/GPL-3.txt` に同梱（LGPL-3.0はGPL-3.0を参照するため両方を同梱）。AAR同梱の外部ライブラリ約42件のライセンス文書はAAR内の `res/raw/license_*.txt` にある。
 - 改変／差し替え（再リンク）: `libffmpegkit.so` はFFmpeg本体ライブラリ等へ動的リンクしており（DT_NEEDED確認済み）、ライブラリの差し替えは `.so` 置換＋再ビルド＋再署名で可能です。署名済みAPKのその場差し替えはできません。
 - 注意: AAR内 `source.txt` 末尾には上流テンプレートの「GPL v3.0」定型文が残りますが、バイナリのconfigureおよびライセンス文字列の実測ではLGPLビルドであることを確認しています。32ビットABIの `libc++_shared.so` は0x1000アライメントのため、4ABIを維持する場合は16KB対応版への置換要否を別途確認してください。
+- `libavdevice` スタブ置換（0.4.5-beta以降）: JamaisMagic FFmpegKit 6.1.4 AAR同梱の `libavdevice.so`（`arm64-v8a` / `x86` / `x86_64`）および `libavdevice_neon.so`（`armeabi-v7a`）は未定義の `PLATFORM_hid_*` 17シンボルを含むため、`libffmpegkit*.so` の `dlopen` が失敗します。Auralisはキャプチャ/出力デバイス機能を使用しないため、CMakeでビルドした最小スタブ（`app/src/main/cpp/avdevice_stub.c` / `avdevice_stub.map`、本体Apache-2.0、`LIBAVDEVICE_60` バージョン付き10シンボルを提供、16KBアライメント済み）で置換しています。FFmpegKit本体および他ライブラリは変更していません。
 
 ## アイコン
 ランチャーアイコン（`mipmap-*/ic_launcher.png`）は開発者（mahirugame）がAIで生成したものです。操作ボタン等のUIアイコンはコード内のベクター定義（ImageVectorのパスデータ）で、外部画像ファイルの新規追加はありませんでした。通知用ベクター等の出典記録はソース内に見つかっていません。

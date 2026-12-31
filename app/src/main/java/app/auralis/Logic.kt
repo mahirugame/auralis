@@ -61,6 +61,56 @@ object Logic {
      */
     fun usbDirectAllowed(usbSetting: Boolean) = usbSetting
     /**
+     * DefaultAudioSink へ setEnableFloatOutput を有効化するかどうか。
+     * direct 設定が ON でも usb（独自ドライバ許可）が OFF のときは、意図せず
+     * Android 標準出力へ float 出力をかけて爆音・ノイズを招くのを防ぐため無効化する。
+     */
+    fun enableFloatOutput(floatPref: Boolean, directPref: Boolean, usbPref: Boolean): Boolean =
+        floatPref || (directPref && usbPref)
+    /** ParametricEq（16bit PCM専用）をバイパスするか。direct有効時またはfloat出力時はバイパスする */
+    fun bypassPeq(floatPref: Boolean, directPref: Boolean, usbPref: Boolean): Boolean =
+        directPref || enableFloatOutput(floatPref, directPref, usbPref)
+    /** DsdSource の FFmpeg PCM 変換エンコーダ（誤記 pcm32_s32le を修正した正しい名前） */
+    const val DSD_PCM_CODEC = "pcm_s32le"
+    /** DsdSource.convert の FFmpeg 引数リスト */
+    fun dsdConvertArgs(input: String, output: String, dst: Boolean): List<String> =
+        if (dst) listOf("-y", "-i", input, "-vn", "-c:a", DSD_PCM_CODEC, "-ar", "176400", output)
+        else listOf("-y", "-i", input, "-vn", "-c:a", DSD_PCM_CODEC, output)
+    /** DsdSource の一時ファイル（pcm32_tmp_ / pcm32_in_）が残骸として削除対象かどうか */
+    fun isStaleDsdTemp(name: String, ageMs: Long, maxAgeMs: Long = 3_600_000L): Boolean =
+        (name.startsWith("pcm32_tmp_") || name.startsWith("pcm32_in_")) && ageMs > maxAgeMs
+    /** ACTION_DATE_CHANGED 経路で見つかった更新を保持・通知すべきか */
+    fun shouldRecordPendingUpdate(
+        foundTag: String?,
+        alreadyNotifiedTag: String?,
+        snoozedTag: String?,
+        snoozedUntil: Long,
+        now: Long
+    ): Boolean = !foundTag.isNullOrEmpty() && foundTag != alreadyNotifiedTag && !(snoozedTag == foundTag && now < snoozedUntil)
+    /** CSVインポート時に削除すべき既存プレイリストキー（pl:pl:二重プレフィックス含む） */
+    fun cleanPlaylistKeys(existingKeys: Collection<String>, importedNames: Set<String>): List<String> =
+        existingKeys.filter { LibraryOps.displayName(it) in importedNames }
+    /** probeOk キャッシュを上限件数に収める */
+    fun trimProbeCache(cache: Set<String>, newKey: String, maxSize: Int = 500): Set<String> {
+        if (maxSize <= 0) return emptySet()
+        if (newKey in cache && cache.size <= maxSize) return cache
+        val others = cache.filter { it != newKey }
+        val keep = if (others.size >= maxSize) others.sorted().drop(others.size - maxSize + 1) else others
+        return keep.toSet() + newKey
+    }
+    /** file: URI などから拡張子を取り出す（?クエリ・#フラグメントを除去） */
+    fun audioExtensionOf(pathOrUri: String): String =
+        pathOrUri.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()
+    /** MediaStore ID（数字または v+数字）を安全に Long へ変換する */
+    fun parseMediaStoreId(id: String): Long? = id.removePrefix("v").toLongOrNull()
+    /** FirstRunNotice と UpdateNotice の重複表示を避け、UpdateNotice を出すか判定する */
+    fun shouldShowUpdateNotice(version: String, seenVersion: String?, prevAcceptedVersion: String?, firstRunShowing: Boolean): Boolean =
+        !firstRunShowing && version.isNotEmpty() && seenVersion != version &&
+            ((seenVersion != null) || (!prevAcceptedVersion.isNullOrEmpty() && prevAcceptedVersion != version))
+    /** USB PCM ミュート遷移時のみ flush するための判定 */
+    fun shouldFlushOnMute(isDsd: Boolean, usbDb: Int, alreadyMuted: Boolean): Boolean =
+        !isDsd && usbDb <= -60 && !alreadyMuted
+    /**
      * GitHubから更新内容を取得できなかったときに表示する予備文面。
      * 版ごとの変更項目ではなく、取得失敗の案内にする（主表示はGitHub Release本文）。
      * この文面を表示したときは「表示済み」として記録しない（noticeShouldRecord 参照）。
@@ -199,6 +249,12 @@ object Logic {
     fun volumeStep(current: Int, delta: Int, maxSteps: Int, capPercent: Int): Int {
         val ceiling = cap(maxSteps, capPercent)
         return (current + delta).coerceIn(0, ceiling)
+    }
+    /** USB PCM 音量(dB)の1段移動。cap%上限を dB 上限へ換算してクランプする（増幅しない） */
+    fun usbDbStep(currentDb: Int, delta: Int, capPercent: Int): Int {
+        val p = capPercent.coerceIn(0, 100)
+        val ceilingDb = if (p >= 100) 0 else if (p <= 0) -60 else (20.0 * Math.log10(p / 100.0)).toInt().coerceIn(-60, 0)
+        return (currentDb + delta * 3).coerceIn(-60, ceilingDb)
     }
     /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
     fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"

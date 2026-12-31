@@ -7,9 +7,15 @@ val msettingsKeyAlias = System.getenv("MSETTINGS_RELEASE_KEY_ALIAS")
 val msettingsKeyPassword = System.getenv("MSETTINGS_RELEASE_KEY_PASSWORD")
 android {
     namespace = "app.auralis"; compileSdk = 36
-    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 10; versionName = "0.4.4-beta"
+    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 11; versionName = "0.4.5-beta"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") } }
     buildFeatures { compose = true }
+    packaging {
+        jniLibs {
+            // CMakeでビルドした最小スタブをAAR同梱の壊れたlibavdevice*.soより優先する
+            pickFirsts += listOf("**/libavdevice.so", "**/libavdevice_neon.so")
+        }
+    }
     // app/debug.keystore を置いた場合だけ使う。無ければ通常のdebug鍵
     signingConfigs {
         getByName("debug") { val k = file("debug.keystore"); if (k.exists()) storeFile = k }

@@ -273,4 +273,79 @@ class LogicTest {
         val today = Logic.localDateKey(tokyoMidnight, "Asia/Tokyo")
         assertEquals(true, Logic.shouldDailyUpdateCheck(true, "2026-12-31", today))
     }
+    @Test fun floatAndPeqFollowDirectAndUsbSafety() {
+        // usb=OFF のときは direct=ON でも float 出力を有効化しない（標準出力の爆音・ノイズ防止）
+        assertEquals(false, Logic.enableFloatOutput(floatPref = false, directPref = true, usbPref = false))
+        assertEquals(true, Logic.enableFloatOutput(floatPref = false, directPref = true, usbPref = true))
+        assertEquals(true, Logic.enableFloatOutput(floatPref = true, directPref = false, usbPref = false))
+        assertEquals(false, Logic.enableFloatOutput(floatPref = false, directPref = false, usbPref = false))
+        // PEQ は direct=ON または float 出力有効時にバイパスする
+        assertEquals(true, Logic.bypassPeq(floatPref = false, directPref = true, usbPref = false))
+        assertEquals(true, Logic.bypassPeq(floatPref = true, directPref = false, usbPref = false))
+        assertEquals(true, Logic.bypassPeq(floatPref = false, directPref = true, usbPref = true))
+        assertEquals(false, Logic.bypassPeq(floatPref = false, directPref = false, usbPref = false))
+    }
+    @Test fun dsdCodecAndArgsUseValidEncoder() {
+        assertEquals("pcm_s32le", Logic.DSD_PCM_CODEC)
+        assertEquals(listOf("-y", "-i", "in.dsf", "-vn", "-c:a", "pcm_s32le", "out.wav"),
+            Logic.dsdConvertArgs("in.dsf", "out.wav", dst = false))
+        assertEquals(listOf("-y", "-i", "in.dff", "-vn", "-c:a", "pcm_s32le", "-ar", "176400", "out.wav"),
+            Logic.dsdConvertArgs("in.dff", "out.wav", dst = true))
+    }
+    @Test fun staleDsdTempCleanup() {
+        assertEquals(true, Logic.isStaleDsdTemp("pcm32_tmp_1.wav", 3_600_001L))
+        assertEquals(true, Logic.isStaleDsdTemp("pcm32_in_abc.dsf", 4_000_000L))
+        assertEquals(false, Logic.isStaleDsdTemp("pcm32_tmp_1.wav", 3_600_000L))
+        assertEquals(false, Logic.isStaleDsdTemp("other_file.wav", 9_999_999L))
+    }
+    @Test fun pendingUpdateRespectsNotifiedAndSnooze() {
+        val now = 1_000_000L
+        assertEquals(true, Logic.shouldRecordPendingUpdate("v0.5.0", "", "", 0L, now))
+        assertEquals(false, Logic.shouldRecordPendingUpdate(null, "", "", 0L, now))
+        assertEquals(false, Logic.shouldRecordPendingUpdate("", "", "", 0L, now))
+        assertEquals(false, Logic.shouldRecordPendingUpdate("v0.5.0", "v0.5.0", "", 0L, now))
+        assertEquals(false, Logic.shouldRecordPendingUpdate("v0.5.0", "", "v0.5.0", now + 1000L, now))
+        assertEquals(true, Logic.shouldRecordPendingUpdate("v0.5.0", "", "v0.5.0", now - 1L, now))
+    }
+    @Test fun cleanPlaylistKeysHandlesDoublePrefix() {
+        val keys = listOf("fav", "pl:pl:Rock", "pl:Jazz", "pl:Keep")
+        assertEquals(listOf("pl:pl:Rock", "pl:Jazz"), Logic.cleanPlaylistKeys(keys, setOf("Rock", "Jazz")))
+    }
+    @Test fun trimProbeCacheCapsSizeAndKeepsNewKey() {
+        val base = (1..505).map { "k$it|1" }.toSet()
+        val trimmed = Logic.trimProbeCache(base, "new|9", maxSize = 500)
+        assertEquals(500, trimmed.size)
+        assertEquals(true, "new|9" in trimmed)
+        assertEquals(emptySet<String>(), Logic.trimProbeCache(base, "x|1", maxSize = 0))
+        val unchanged = setOf("a|1", "b|1")
+        assertEquals(unchanged, Logic.trimProbeCache(unchanged, "a|1", maxSize = 500))
+    }
+    @Test fun audioExtensionAndMediaStoreIdParsing() {
+        assertEquals("flac", Logic.audioExtensionOf("file:///a/b.FLAC?x=1#frag"))
+        assertEquals("mp3", Logic.audioExtensionOf("/sdcard/song.mp3"))
+        assertEquals("", Logic.audioExtensionOf("file:///a/b/noext"))
+        assertEquals(1234L, Logic.parseMediaStoreId("1234"))
+        assertEquals(5678L, Logic.parseMediaStoreId("v5678"))
+        assertEquals(null, Logic.parseMediaStoreId("content://x/1"))
+        assertEquals(null, Logic.parseMediaStoreId(""))
+    }
+    @Test fun updateNoticeAvoidsFirstRunOverlap() {
+        assertEquals(false, Logic.shouldShowUpdateNotice("0.4.5-beta", "0.4.4-beta", "0.4.4-beta", firstRunShowing = true))
+        assertEquals(true, Logic.shouldShowUpdateNotice("0.4.5-beta", "0.4.4-beta", "0.4.4-beta", firstRunShowing = false))
+        assertEquals(false, Logic.shouldShowUpdateNotice("0.4.5-beta", "0.4.5-beta", "0.4.4-beta", firstRunShowing = false))
+        assertEquals(true, Logic.shouldShowUpdateNotice("0.4.5-beta", null, "0.4.4-beta", firstRunShowing = false))
+        assertEquals(false, Logic.shouldShowUpdateNotice("0.4.5-beta", null, null, firstRunShowing = false))
+    }
+    @Test fun usbMuteFlushAndDbStepRespectCap() {
+        assertEquals(true, Logic.shouldFlushOnMute(isDsd = false, usbDb = -60, alreadyMuted = false))
+        assertEquals(false, Logic.shouldFlushOnMute(isDsd = false, usbDb = -60, alreadyMuted = true))
+        assertEquals(false, Logic.shouldFlushOnMute(isDsd = true, usbDb = -60, alreadyMuted = false))
+        assertEquals(false, Logic.shouldFlushOnMute(isDsd = false, usbDb = -57, alreadyMuted = false))
+        assertEquals(0, Logic.usbDbStep(-2, 1, 100))
+        assertEquals(-60, Logic.usbDbStep(-59, -1, 100))
+        assertEquals(-60, Logic.usbDbStep(-10, 1, 0))
+        // cap 50% -> ceilingDb 約 -6dB。これを超えて上げられない
+        assertEquals(-6, Logic.usbDbStep(-6, 1, 50))
+        assertEquals(-6, Logic.usbDbStep(-7, 1, 50))
+    }
 }

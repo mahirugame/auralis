@@ -80,15 +80,21 @@ fun AuthenticityCheck(vm: MainViewModel, id: String) {
                     var samples = IntArray(0)
                     for (skip in listOf("30", "0")) {
                         // content:// はキャッシュへコピーしてパスで渡す（FFmpegKitConfig初期化に依存しない）
-                        val input = if (uri.scheme == "content") {
-                            val tmpIn = java.io.File(ctx.cacheDir, "check_in_${System.nanoTime()}.bin")
-                            ctx.contentResolver.openInputStream(uri)?.use { i -> tmpIn.outputStream().use { o -> i.copyTo(o) } }
-                                ?: throw java.io.IOException("入力を開けません")
-                            tmpIn.path
-                        } else uri.path ?: throw java.io.IOException("入力パスがありません")
-                        FFmpegKit.executeWithArguments(arrayOf("-y", "-ss", skip, "-t", "10", "-i", input, "-map", "0:a:0", "-ac", "1", "-f", "s32le", out.path))
-                        val bytes = if (out.exists()) out.readBytes() else ByteArray(0)
-                        out.delete()
+                        var tmpIn: java.io.File? = null
+                        val bytes = try {
+                            val input = if (uri.scheme == "content") {
+                                val f = java.io.File(ctx.cacheDir, "check_in_${System.nanoTime()}.bin")
+                                tmpIn = f
+                                ctx.contentResolver.openInputStream(uri)?.use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                                    ?: throw java.io.IOException("入力を開けません")
+                                f.path
+                            } else uri.path ?: throw java.io.IOException("入力パスがありません")
+                            FFmpegKit.executeWithArguments(arrayOf("-y", "-ss", skip, "-t", "10", "-i", input, "-map", "0:a:0", "-ac", "1", "-f", "s32le", out.path))
+                            if (out.exists()) out.readBytes() else ByteArray(0)
+                        } finally {
+                            out.delete()
+                            tmpIn?.delete()
+                        }
                         val b = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN).asIntBuffer()
                         samples = IntArray(b.remaining()).also { b.get(it) }
                         if (samples.size >= 4096) break

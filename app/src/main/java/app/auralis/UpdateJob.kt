@@ -57,6 +57,7 @@ object UpdateJob {
         return true
     }
 
+    @Synchronized
     fun setPhase(p: Phase, text: String) {
         phase = p
         message = text

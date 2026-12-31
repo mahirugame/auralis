@@ -54,10 +54,17 @@ fun FeedbackPanel() {
         scope.launch {
             val ok = withContext(Dispatchers.IO) { runCatching {
                 val c = URL(Release.FEEDBACK_RELAY).openConnection() as HttpURLConnection
-                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
-                c.setRequestProperty("Content-Type", "application/json")
-                c.outputStream.use { it.write(payload.toByteArray()) }
-                c.responseCode == 201
+                try {
+                    c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 15000; c.readTimeout = 30000
+                    c.setRequestProperty("Content-Type", "application/json")
+                    c.outputStream.use { it.write(payload.toByteArray()) }
+                    val code = c.responseCode
+                    if (code != 201) runCatching { c.errorStream?.use { it.readBytes() } }
+                    else runCatching { c.inputStream?.use { it.readBytes() } }
+                    code == 201
+                } finally {
+                    c.disconnect()
+                }
             }.getOrDefault(false) }
             if (ok) { subject = ""; body = ""; log = ""; keep() }
             status = if (ok) "送信しました" else "送信できませんでした。もう一度「内容を確認」から再試行できます"

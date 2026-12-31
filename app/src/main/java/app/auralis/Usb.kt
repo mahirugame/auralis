@@ -3,6 +3,7 @@
 package app.auralis
 
 import android.app.PendingIntent
+import android.os.Build
 import android.os.SystemClock
 import android.content.*
 import android.hardware.usb.*
@@ -49,8 +50,9 @@ object Usb {
     }
     fun request(ctx: Context) {
         val d = device(ctx) ?: return
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
         ctx.getSystemService(UsbManager::class.java).requestPermission(d,
-            PendingIntent.getBroadcast(ctx, 0, Intent("app.auralis.USB").setPackage(ctx.packageName), PendingIntent.FLAG_IMMUTABLE))
+            PendingIntent.getBroadcast(ctx, 0, Intent("app.auralis.USB").setPackage(ctx.packageName), flags))
     }
 }
 
@@ -62,13 +64,14 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     private var rate = 0
     private var enc = 0
     private val width get() = when (enc) {
-        C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 4; else -> 0
+        C.ENCODING_PCM_16BIT -> 2; C.ENCODING_PCM_24BIT -> 3; C.ENCODING_PCM_32BIT -> 4; else -> 0
     }
     private var dsd = 0
     private var volume = 1f
     private var startUs = Long.MIN_VALUE
     private var ending = false
     private var playing = false
+    private var muted = false
 
     // floatは受け付けると名乗らない(名乗るとデコーダーへfloat出力が要求される)
     private fun usbPcm(f: Format) = Usb.ready(ctx) && f.sampleMimeType == MimeTypes.AUDIO_RAW && f.pcmEncoding != C.ENCODING_PCM_FLOAT
@@ -86,7 +89,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         dsd = if (inputFormat.sampleRate % 100 == 1 || inputFormat.sampleRate % 100 == 2) inputFormat.sampleRate % 100 else 0
         rate = inputFormat.sampleRate - dsd
         enc = inputFormat.pcmEncoding
-        if (Usb.ready(ctx) && inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW && width != 0) {
+        if (Usb.ready(ctx) && inputFormat.sampleMimeType == MimeTypes.AUDIO_RAW && enc != C.ENCODING_PCM_FLOAT && width != 0) {
             val m = ctx.getSystemService(UsbManager::class.java)
             prefs.edit().putLong("usbOpenAt", SystemClock.elapsedRealtime()).apply()
             conn = m.openDevice(Usb.device(ctx))
@@ -112,10 +115,16 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (!direct) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (startUs == Long.MIN_VALUE) startUs = presentationTimeUs - Usb.played() * 1_000_000 / rate
-        if (dsd == 0 && prefs.getInt("usbDb", -30) <= -60) { Usb.flush(); return false } // 音量最小は出力停止
+        val db = prefs.getInt("usbDb", -30)
+        if (dsd == 0 && db <= -60) {
+            // -60dB継続中の毎バッファflush連打を防ぎ、ミュート遷移時のみ1回flushする
+            if (Logic.shouldFlushOnMute(false, db, muted)) { Usb.flush(); muted = true }
+            return false
+        }
+        muted = false
         // 安全のため初期値は-30dB。0dBでビット一致
-        val gain = if (dsd != 0) 1f else volume * Logic.dbToGain(prefs.getInt("usbDb", -30))
-        val n = Usb.write(buffer, buffer.position(), buffer.remaining(), width, enc == C.ENCODING_PCM_FLOAT, gain.coerceIn(0f, 1f))
+        val gain = if (dsd != 0) 1f else volume * Logic.dbToGain(db)
+        val n = Usb.write(buffer, buffer.position(), buffer.remaining(), width, false, gain.coerceIn(0f, 1f))
         if (n < 0) { prefs.edit().putBoolean("usbLost", true).apply(); throw IllegalStateException("USB closed ($n)") }
         buffer.position(buffer.position() + n)
         return !buffer.hasRemaining()
@@ -129,8 +138,8 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun isEnded() = if (direct) ending && !Usb.pending() else super.isEnded()
     override fun hasPendingData() = if (direct) Usb.pending() else super.hasPendingData()
     override fun handleDiscontinuity() { if (direct) startUs = Long.MIN_VALUE else super.handleDiscontinuity() }
-    override fun flush() { if (direct) Usb.flush(); startUs = Long.MIN_VALUE; ending = false; super.flush() }
-    private fun close() { if (direct) { Usb.close(); prefs.edit().putBoolean("usbActive", false).apply() }; direct = false; conn?.close(); conn = null; startUs = Long.MIN_VALUE; ending = false }
+    override fun flush() { if (direct) Usb.flush(); startUs = Long.MIN_VALUE; ending = false; muted = false; super.flush() }
+    private fun close() { if (direct) { Usb.close(); prefs.edit().putBoolean("usbActive", false).apply() }; direct = false; conn?.close(); conn = null; startUs = Long.MIN_VALUE; ending = false; muted = false }
     override fun reset() { close(); super.reset() }
     override fun release() { close(); super.release() }
 }

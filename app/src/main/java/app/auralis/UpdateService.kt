@@ -37,6 +37,7 @@ class UpdateService : Service() {
     // 実行中フラグ。onStartCommand が連続で呼ばれてもダウンロードを二重に走らせないため、
     // 取得（compareAndSet）を原子的に行う。画面の再表示で Service が再起動されてもここで弾く。
     private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var currentText = "更新を処理中…"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -53,24 +54,30 @@ class UpdateService : Service() {
             return START_NOT_STICKY
         }
         // 開始直後に前台化する（Android の ANR／クラッシュ回避要件）
-        startForegroundCompat(buildNotification("ダウンロードと検証中… $tag"))
+        val alreadyRunning = running.get()
+        startForegroundCompat(buildNotification(if (alreadyRunning) currentText else "ダウンロードと検証中… $tag", ongoing = true))
         // 原子的に取得を試みる。既に実行中なら何もせず既存処理を継続する（二重起動しない）
         if (!running.compareAndSet(false, true)) return START_NOT_STICKY
+        currentText = "ダウンロードと検証中… $tag"
         val found = Updater.Found(url, sha?.takeIf { it.length == 64 }, tag, name)
         scope.launch {
             try {
                 UpdateJob.setPhase(UpdateJob.Phase.DOWNLOADING, "ダウンロードと検証中…")
-                updateNotification("ダウンロードと検証中… $tag")
+                currentText = "ダウンロードと検証中… $tag"
+                updateNotification(currentText, ongoing = true)
                 val file = withContext(Dispatchers.IO) { Updater.download(applicationContext, found) }
                 UpdateJob.setPhase(UpdateJob.Phase.VERIFYING, "ダウンロードと検証中…")
                 UpdateJob.setPhase(UpdateJob.Phase.INSTALLING, "ダウンロードと検証中…")
-                updateNotification("インストールの準備中… $tag")
+                currentText = "インストールの準備中… $tag"
+                updateNotification(currentText, ongoing = true)
                 val text = withContext(Dispatchers.IO) { Updater.install(applicationContext, file) }
                 UpdateJob.finish(text, true)
-                updateNotification("更新の準備ができました $tag")
+                currentText = "更新の準備ができました $tag"
+                updateNotification(currentText, ongoing = false)
             } catch (e: Exception) {
                 UpdateJob.finish("中止しました: ${e.message}", false)
-                updateNotification("更新に失敗しました $tag")
+                currentText = "更新に失敗しました $tag"
+                updateNotification(currentText, ongoing = false)
             } finally {
                 running.set(false)
                 // 前台状態を解いて終了する。完了通知は通常通知として残す。
@@ -79,6 +86,17 @@ class UpdateService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // API 35+ dataSync 前台サービスの上限時間到達時にクラッシュさせず安全終了する
+        scope.cancel()
+        running.set(false)
+        UpdateJob.finish("中止しました: 時間切れ", false)
+        currentText = "更新が時間切れになりました"
+        updateNotification(currentText, ongoing = false)
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -94,7 +112,7 @@ class UpdateService : Service() {
         }
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, ongoing: Boolean): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "アプリの更新", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) }
@@ -109,7 +127,8 @@ class UpdateService : Service() {
             .setContentTitle("Auralis の更新")
             .setContentText(text)
             .setContentIntent(open)
-            .setOngoing(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -118,8 +137,8 @@ class UpdateService : Service() {
             .build()
     }
 
-    private fun updateNotification(text: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text))
+    private fun updateNotification(text: String, ongoing: Boolean) {
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification(text, ongoing))
     }
 
     companion object {

@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -59,7 +60,7 @@ fun Caution(text: String) = Text("注意: $text", color = StatusColors.warning, 
  * その場合は表示済みとして記録しない（次回オンライン時に正しい本文を表示し直す）。
  */
 @Composable
-fun UpdateNotice() {
+fun UpdateNotice(firstRunShowing: Boolean = false) {
     val ctx = LocalContext.current
     val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" }
@@ -67,10 +68,10 @@ fun UpdateNotice() {
     // 0.2以前から更新した場合は notifiedVersion がまだ無いため、初回確認で保存された版で判定する。
     // 新規インストール（どちらも無い／現在の版）では表示しない。
     val prevSeen = remember { p.getString("safetyAccepted", null) }
-    val shouldShow = version.isNotEmpty() && seen != version && ((seen != null) || (!prevSeen.isNullOrEmpty() && prevSeen != version))
+    val shouldShow = Logic.shouldShowUpdateNotice(version, seen, prevSeen, firstRunShowing)
     // 表示状態: 取得中（Loading）は何も表示しない。取得完了後に Ready / Failed へ遷移する
     var state by remember { mutableStateOf<Logic.NoticeState>(Logic.NoticeState.Loading) }
-    var dismissed by remember { mutableStateOf(false) }
+    var dismissed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(shouldShow) {
         if (shouldShow) {
             val body = withContext(Dispatchers.IO) {
@@ -101,12 +102,12 @@ fun UpdateNotice() {
 
 /** 版ごとに一度、利用前に注意事項を確認してもらう */
 @Composable
-fun FirstRunNotice() {
+fun FirstRunNotice(onAccepted: () -> Unit = {}) {
     val ctx = LocalContext.current
     val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
     val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" }
     var show by remember { mutableStateOf(p.getString("safetyAccepted", "") != version) }
     if (show) AlertDialog({}, title = { Text("ご利用の前に") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) { SafetyPanel() } },
-        confirmButton = { IconLabelButton({ p.edit().putString("safetyAccepted", version).apply(); show = false }, IconCheck, "確認しました") })
+        confirmButton = { IconLabelButton({ p.edit().putString("safetyAccepted", version).apply(); show = false; onAccepted() }, IconCheck, "確認しました") })
 }

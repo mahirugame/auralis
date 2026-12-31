@@ -19,11 +19,22 @@ import java.security.MessageDigest
 object Updater {
     class Found(val url: String, val sha256: String?, val tag: String, val name: String)
 
-    private fun open(url: String) = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 15000; readTimeout = 60000
-        setRequestProperty("User-Agent", "Auralis")
-        if (responseCode != 200) throw IOException(if (responseCode == 404) "公開されたリリースがありません" else "HTTP $responseCode")
-    }.inputStream
+    private fun <T> withConnection(url: String, block: (java.io.InputStream) -> T): T {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000; readTimeout = 60000
+            setRequestProperty("User-Agent", "Auralis")
+        }
+        try {
+            val code = conn.responseCode
+            if (code != 200) {
+                runCatching { conn.errorStream?.use { it.readBytes() } }
+                throw IOException(if (code == 404) "公開されたリリースがありません" else "HTTP $code")
+            }
+            return conn.inputStream.use(block)
+        } finally {
+            conn.disconnect()
+        }
+    }
 
     fun check(ctx: Context, beta: Boolean): Found? {
         val releases = fetchReleases()
@@ -48,7 +59,7 @@ object Updater {
 
     /** GitHub Releases一覧（プレリリース含む。draftは除く）。更新チェックと更新内容表示で共用する */
     fun fetchReleases(): JSONArray {
-        val all = JSONArray(open(Release.API).bufferedReader().use { it.readText() })
+        val all = JSONArray(withConnection(Release.API) { it.bufferedReader().use { r -> r.readText() } })
         val kept = JSONArray()
         for (i in 0 until all.length()) {
             val r = all.getJSONObject(i)
@@ -77,10 +88,11 @@ object Updater {
         val file = File(ctx.cacheDir, "update.apk")
         try {
             val digest = MessageDigest.getInstance("SHA-256")
-            open(found.url).use { input -> file.outputStream().use { out ->
+            withConnection(found.url) { input -> file.outputStream().use { out ->
                 val buffer = ByteArray(65536)
                 while (true) { val n = input.read(buffer); if (n < 0) break; digest.update(buffer, 0, n); out.write(buffer, 0, n) }
             } }
+            // digest 未提供の旧リリース互換のため sha256 が null の場合はスキップし、署名・packageName・versionCode 検証を必須とする
             if (found.sha256 != null && !found.sha256.equals(digest.digest().joinToString("") { "%02x".format(it) }, true))
                 throw IOException("SHA-256が一致しません")
             @Suppress("DEPRECATION") val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
@@ -101,9 +113,17 @@ object Updater {
             val m = Shizuku::class.java.getDeclaredMethod("newProcess", Array<String>::class.java, Array<String>::class.java, String::class.java)
             m.isAccessible = true
             val proc = m.invoke(null, arrayOf("pm", "install", "-r", "-S", "${file.length()}"), null, null) as Process
+            val errBuf = StringBuilder()
+            val errThread = Thread {
+                runCatching { proc.errorStream.bufferedReader().use { errBuf.append(it.readText()) } }
+            }.apply { start() }
             proc.outputStream.use { out -> file.inputStream().use { it.copyTo(out) } }
-            val text = proc.inputStream.bufferedReader().readText()
-            "Shizuku: $text (終了コード ${proc.waitFor()})"
+            val text = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val code = proc.waitFor()
+            errThread.join(3000)
+            val err = errBuf.toString().trim()
+            val detail = listOf(text, err).filter { it.isNotEmpty() }.joinToString(" / ")
+            "Shizuku: $detail (終了コード $code)"
         } else {
             val installer = ctx.packageManager.packageInstaller
             val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)

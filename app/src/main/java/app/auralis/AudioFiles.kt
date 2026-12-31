@@ -61,7 +61,7 @@ object AudioFiles {
         if (!Logic.probeAllows(extensionOf(ctx, uri), ok)) return false
         if (stamp > 0) {
             val prefs = ctx.getSharedPreferences("state", Context.MODE_PRIVATE)
-            prefs.edit().putStringSet("probeOk", probeCache(ctx) + Logic.probeKey(uri.toString(), stamp)).apply()
+            prefs.edit().putStringSet("probeOk", Logic.trimProbeCache(probeCache(ctx), Logic.probeKey(uri.toString(), stamp), 500)).apply()
         }
         return true
     }
@@ -93,7 +93,7 @@ object AudioFiles {
                 ?.let { isAudioUri(ctx, it) && hasAudioBody(ctx, it) } ?: false
             id.startsWith("file:") -> {
                 val uri = runCatching { Uri.parse(id) }.getOrNull() ?: return@filter false
-                Logic.isAudioExtension(id.substringAfterLast('.', "").substringBefore('?')) && hasAudioBody(ctx, uri)
+                Logic.isAudioExtension(Logic.audioExtensionOf(id)) && hasAudioBody(ctx, uri)
             }
             else -> true
         }

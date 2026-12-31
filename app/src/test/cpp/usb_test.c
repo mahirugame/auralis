@@ -69,6 +69,7 @@ static long size;
 static void *addr(JNIEnv *e, jobject o) { return o; }
 static jlong capacity(JNIEnv *e, jobject o) { return size; }
 static const struct N fake = {addr, capacity}; static JNIEnv env = &fake;
+static void *flusher(void *p) { (void)p; for (int k = 0; k < 50; k++) { CALL(flush)(&env, 0); usleep(200); } return NULL; }
 int main(void) {
     reset(1); assert(start(3, 96000, 2, 24, 0) == 4); assert(sel == 2); assert(fbx && fbx->endpoint == 0x81);
     lens[0] = 10; assert(CALL(pending)(0, 0)); lens[0] = 0; assert(!CALL(pending)(0, 0));
@@ -144,5 +145,55 @@ int main(void) {
       for (int k = 0; k < 32; k++) assert(o[k] == 0);
       size = sizeof sh; assert(CALL(write)(&env, 0, sh, 0, 4, 2, 0, 1) < 0); }
     stop();
+    /* 回帰: 異常 extra descriptor 境界（短すぎる・残量超過・extra_length=0）でOOB読み取りしない */
+    { unsigned char bad_short[] = {2, 0x24};
+      unsigned char bad_over[] = {50, 0x24, 1, 1};
+      unsigned char bad_nrate[] = {7,0x24,1,1,1,1,0, 10,0x24,2,1,2,2,16,5, 0x44,0xAC};
+      reset(0); id[1].extra = bad_short; id[1].extra_length = sizeof bad_short; assert(start(3, 48000, 2, 16, 0) == -3);
+      reset(0); id[1].extra = bad_over; id[1].extra_length = sizeof bad_over; assert(start(3, 48000, 2, 16, 0) == -3);
+      reset(0); id[1].extra = bad_nrate; id[1].extra_length = sizeof bad_nrate; assert(start(3, 48000, 2, 16, 0) == -3);
+      reset(0); id[1].extra = NULL; id[1].extra_length = 0; assert(start(3, 48000, 2, 16, 0) == -3); }
+    /* 回帰: bInterval が 0 や 17 以上の異常エンドポイントはシフトUBを起こさず拒否する */
+    { reset(1); eps[0].bInterval = 0; assert(start(3, 96000, 2, 24, 0) == -3);
+      reset(1); eps[0].bInterval = 17; assert(start(3, 96000, 2, 24, 0) == -3);
+      reset(1); eps[0].bInterval = 255; assert(start(3, 96000, 2, 24, 0) == -3); }
+    /* 回帰: feedback() の異常ステータス・短パケットは無視し、正常パケットのみ反映する */
+    { reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
+      double nominal = fpp;
+      struct libusb_transfer *ft = fbx;
+      fbb[0] = 0xFF; fbb[1] = 0xFF; fbb[2] = 0x0C; fbb[3] = 0x00;
+      ft->status = LIBUSB_TRANSFER_ERROR; ft->iso_packet_desc[0].status = LIBUSB_TRANSFER_COMPLETED; ft->iso_packet_desc[0].actual_length = 4;
+      feedback(ft); assert(fpp == nominal);
+      ft->status = LIBUSB_TRANSFER_COMPLETED; ft->iso_packet_desc[0].status = LIBUSB_TRANSFER_ERROR; ft->iso_packet_desc[0].actual_length = 4;
+      feedback(ft); assert(fpp == nominal);
+      ft->status = LIBUSB_TRANSFER_COMPLETED; ft->iso_packet_desc[0].status = LIBUSB_TRANSFER_COMPLETED; ft->iso_packet_desc[0].actual_length = 2;
+      feedback(ft); assert(fpp == nominal);
+      /* 正常 4byte UAC2 feedback: 12.1 samples/uframe = 0x000C199A / 65536 */
+      uint32_t fbv = (uint32_t)(12.1 * 65536.0);
+      fbb[0] = fbv & 0xFF; fbb[1] = (fbv >> 8) & 0xFF; fbb[2] = (fbv >> 16) & 0xFF; fbb[3] = (fbv >> 24) & 0xFF;
+      ft->iso_packet_desc[0].actual_length = 4;
+      feedback(ft); assert(fpp > nominal * 1.005 && fpp < nominal * 1.015);
+      stop(); }
+    /* 回帰: bBitResolution=0 (devres==0) でもシフトUBなしに 8*best へフォールバック */
+    { unsigned char as2_zero_res[] = {16,0x24,1,1,0,1,1,0,0,0,2,0,0,0,0,0, 6,0x24,2,1,4,0};
+      reset(1); id[1].extra = as2_zero_res; id[1].extra_length = sizeof as2_zero_res;
+      assert(start(3, 96000, 2, 24, 0) == 4); assert(devres == 32);
+      unsigned char s24[] = {0x12, 0x34, 0x56}; assert(PUT(s24, 3, 0, 0.5f) == 3);
+      stop(); }
+    /* 回帰: float 境界値（0.99999994f / 1.0f / -1.0f / NaN）でオーバーフロー/UBSanなし */
+    { reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
+      float near_one = 0.99999994f, pos_one = 1.0f, neg_one = -1.0f, nan_v = NAN;
+      assert(PUT(&near_one, 4, 1, 1) == 4); OUT(0x80, 0xFF, 0xFF, 0x7F);
+      assert(PUT(&pos_one, 4, 1, 1) == 4); OUT(0xFF, 0xFF, 0xFF, 0x7F);
+      assert(PUT(&neg_one, 4, 1, 1) == 4); OUT(0x00, 0x00, 0x00, 0x80);
+      assert(PUT(&nan_v, 4, 1, 1) == 4); OUT(0x00, 0x00, 0x00, 0x00);
+      stop(); }
+    /* 回帰: 並行 flush / stop でもクラッシュ・リーク・デッドロックしない */
+    { for (int round = 0; round < 5; round++) {
+          reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
+          pthread_t ft1; assert(!pthread_create(&ft1, NULL, flusher, NULL));
+          usleep(3000); stop(); pthread_join(ft1, NULL);
+          assert(!h && allocs == frees);
+      } }
     puts("USB PASS"); return 0;
 }

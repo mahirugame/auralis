@@ -64,7 +64,20 @@ fun BrowseScreen(vm: MainViewModel) {
             refresh++
         }
     }
-    fun enqueue(list: List<Song>) { vm.player?.addMediaItems(list.map { mediaItem(it.id) }); toast(ctx, "${list.size}曲をキューに追加しました") }
+    fun enqueue(list: List<Song>) {
+        if (list.isEmpty()) return
+        scope.launch {
+            val valid = withContext(Dispatchers.IO) {
+                list.filter { s ->
+                    val uri = runCatching { Uri.parse(s.id) }.getOrNull() ?: return@filter false
+                    AudioFiles.hasAudioBody(ctx, uri)
+                }
+            }
+            val rejected = list.size - valid.size
+            if (valid.isNotEmpty()) vm.player?.addMediaItems(valid.map { mediaItem(it.id) })
+            toast(ctx, if (rejected > 0) "${valid.size}曲をキューに追加しました（非音声 ${rejected}件を除外）" else "${valid.size}曲をキューに追加しました")
+        }
+    }
     val path = vm.browse
     if (path.isEmpty()) {
         val roots = remember(refresh) { ctx.contentResolver.persistedUriPermissions.filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }.map { it.uri } }
