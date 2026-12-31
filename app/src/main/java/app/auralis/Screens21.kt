@@ -104,19 +104,23 @@ fun UpdatePanel() {
     val scope = rememberCoroutineScope()
     var beta by remember { mutableStateOf(p.getBoolean("betaChannel", true)) }
     var auto by remember { mutableStateOf(p.getBoolean("autoUpdate", true)) }
-    var found by remember { mutableStateOf<Updater.Found?>(null) }
-    var message by remember { mutableStateOf("") }
+    // 進捗・結果は画面ではなく共有状態(UpdateJob)に持たせる。
+    // 別画面へ移動しても処理は続き、戻ってくれば同じ進捗が見える。
+    val found = UpdateJob.found
+    val message = UpdateJob.message
+    val busy = UpdateJob.busy
     Text("更新元: ${Release.WEB}/releases", style = MaterialTheme.typography.bodySmall)
-    Row(verticalAlignment = Alignment.CenterVertically) { Text("Beta版も受け取る", Modifier.weight(1f)); Switch(beta, { beta = it; found = null; p.edit().putBoolean("betaChannel", it).apply() }) }
+    Row(verticalAlignment = Alignment.CenterVertically) { Text("Beta版も受け取る", Modifier.weight(1f)); Switch(beta, { beta = it; if (!busy) UpdateJob.reset(); p.edit().putBoolean("betaChannel", it).apply() }) }
     Row(verticalAlignment = Alignment.CenterVertically) { Text("起動時に自動確認（1日1回）", Modifier.weight(1f)); Switch(auto, { auto = it; p.edit().putBoolean("autoUpdate", it).apply() }) }
     Button({
-        message = "確認中…"
-        scope.launch { message = withContext(Dispatchers.IO) {
-            runCatching { found = Updater.check(ctx, beta); found?.let { "新しい版 ${it.tag}" } ?: "新しい版はありません" }.getOrElse { "確認できません: ${it.message}" } } }
+        if (UpdateJob.beginChecking()) scope.launch { withContext(Dispatchers.IO) {
+            runCatching { val f = Updater.check(ctx, beta); UpdateJob.checked(f, f?.let { "新しい版 ${it.tag}" } ?: "新しい版はありません") }
+                .onFailure { UpdateJob.checkFailed("確認できません: ${it.message}") } } }
     }) { Icon(IconRefresh, "更新を確認", Modifier.size(24.dp)); Text("更新を確認", Modifier.padding(start = 8.dp)) }
     found?.let { f -> Button({
-        message = "ダウンロードと検証中…"
-        scope.launch { message = withContext(Dispatchers.IO) { runCatching { Updater.install(ctx, Updater.download(ctx, f)) }.getOrElse { "中止しました: ${it.message}" } } }
+        // ダウンロード＋検証＋インストールは UpdateService(Foreground Service)で実行する。
+        // 画面を離れても終わるまで続き、通知でも進捗が見える。多重起動は UpdateJob で防ぐ。
+        UpdateService.start(ctx, f)
     }) { Icon(IconSave, "ダウンロードしてインストール", Modifier.size(24.dp)); Text("ダウンロードしてインストール", Modifier.padding(start = 8.dp)) } }
     Text(message)
 }
