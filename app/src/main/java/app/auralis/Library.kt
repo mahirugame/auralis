@@ -39,18 +39,12 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
 
     var adding by remember { mutableStateOf<List<String>?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    var note by remember { mutableStateOf("") }
     val holder = rememberSaveableStateHolder()
-    val fade = remember { androidx.compose.animation.core.Animatable(1f) }
-    var prevTab by remember { mutableStateOf(tab) }
-    val tabSlide = remember { androidx.compose.animation.core.Animatable(0f) }
-    LaunchedEffect(tab) {
-        val order = listOf("曲", "アルバム", "アーティスト", "ロスレス", "ハイレゾ", "フォルダ", "お気に入り", "履歴", "リスト", "キュー", "就寝", "設定")
-        val dir = (order.indexOf(tab) - order.indexOf(prevTab)).coerceIn(-1, 1).toFloat()
-        prevTab = tab
-        tabSlide.snapTo(dir * 60f); tabSlide.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.85f))
-        fade.snapTo(0f); fade.animateTo(1f, androidx.compose.animation.core.tween(220))
-    }
-    Column(Modifier.graphicsLayer { alpha = fade.value; translationX = tabSlide.value; translationY = (1f - fade.value) * 24f }) {
+    // 横移動（タブスワイプ／チップ切替）は Widgets.tabSwipe が指に追従して動かす。
+    // ここで画面全体をフェード／スライドさせると、横移動のあとに「再ロードされた」ような
+    // アニメーションに見えるため、タブ切替に合わせた画面全体のアニメーションは行わない。
+    Column {
         holder.SaveableStateProvider(tab) {
             @Suppress("UNUSED_VARIABLE") val refresh = version
             when (tab) {
@@ -59,11 +53,41 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                 }
                 "フォルダ" -> FolderList(shown) { tab = "dir=" + it }
                 "ブラウズ" -> BrowseScreen(vm)
-                "リスト" -> LazyColumn {
-                    items(p.all.keys.filter { it.startsWith("pl:") }.sorted()) { k ->
-                        ListItem({ Text(k.drop(3)) }, Modifier.combinedClickable(
-                            onLongClick = { deleting = k }) { tab = k },
-                            supportingContent = { Glyph(IconDelete, "長押しで削除") })
+                "リスト" -> Column {
+                    val csvExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+                        if (uri != null) note = runCatching {
+                            val lists = p.all.keys.filter { it.startsWith("pl:") }.sorted().associateWith { LibraryOps.parse(p.getString(it, "")) }
+                            val byId = vm.songs.associateBy { it.id }
+                            ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(ListCsv.exportText(lists) { id -> byId[id] }.toByteArray(Charsets.UTF_8)) }
+                            "マイリストをCSVで書き出しました（${lists.size}件 / ${lists.values.sumOf { it.size }}曲）"
+                        }.getOrElse { "CSV書き出し失敗: ${it.message}" }
+                    }
+                    val csvImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                        if (uri != null) note = runCatching {
+                            val text = ctx.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                            val known = vm.songs.mapTo(HashSet()) { it.id }
+                            val existing = p.all.keys.filter { it.startsWith("pl:") }.associateWith { LibraryOps.parse(p.getString(it, "")) }
+                                .mapKeys { it.key.drop(3) }
+                            val r = ListCsv.importInto(existing, text) { it in known }
+                            val e = p.edit()
+                            for ((name, ids) in r.lists) e.putString("pl:$name", ids.joinToString(","))
+                            e.apply(); version++
+                            val createdText = if (r.created.isEmpty()) "なし" else r.created.joinToString("、")
+                            "CSVを取り込みました: 取り込み ${r.importedRows}行（新規リスト ${r.created.size}件[${createdText}]に${r.addedToNew}曲 / 既存リストへ${r.addedToExisting}曲追加しました）" +
+                                if (r.skippedRows > 0) "。飛ばした行 ${r.skippedRows}件（曲が見つからない等）" else ""
+                        }.getOrElse { "CSV取り込み失敗: ${it.message}" }
+                    }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        IconLabelButton({ csvExport.launch("auralis-my-lists.csv") }, IconSave, "マイリストをCSVに書き出し")
+                        IconLabelButton({ csvImport.launch(arrayOf("text/csv", "text/*", "*/*")) }, IconRefresh, "マイリストをCSVから取り込み")
+                    }
+                    if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
+                    LazyColumn(Modifier.weight(1f)) {
+                        items(p.all.keys.filter { it.startsWith("pl:") }.sorted()) { k ->
+                            ListItem({ Text(k.drop(3)) }, Modifier.combinedClickable(
+                                onLongClick = { deleting = k }) { tab = k },
+                                supportingContent = { Glyph(IconDelete, "長押しで削除") })
+                        }
                     }
                 }
                 "就寝" -> Night(vm)
@@ -94,7 +118,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                         LazyColumn(Modifier.weight(1f), state = listState) {
                             itemsIndexed(list, key = { i, _ -> keys[i] }) { i, s ->
                                 val picked = s.id in vm.selected
-                                ListItem({ Text(s.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, Modifier.animateItem().combinedClickable(onLongClick = { flip(s.id) }) {
+                                ListItem({ Text(s.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, Modifier.combinedClickable(onLongClick = { flip(s.id) }) {
                                     if (vm.selected.isEmpty()) vm.play(list, i) else flip(s.id) },
                                     supportingContent = { Row { QualityBadge(vm.formats[s.id]); Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } },
                                     leadingContent = { ArtworkImage(s.id, s.stamp, 56.dp) },

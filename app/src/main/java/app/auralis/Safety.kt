@@ -47,6 +47,32 @@ fun SafetyPanel() {
 @Composable
 fun Caution(text: String) = Text("注意: $text", color = StatusColors.warning, style = MaterialTheme.typography.bodySmall)
 
+/**
+ * 旧バージョンから更新して初めて開いたときに、その版の更新内容を一度だけ表示する。
+ * 表示した版を SharedPreferences に保存するので、閉じれば再表示しない。
+ * 新規インストール（保存済みの版が無い）では表示しない。
+ */
+@Composable
+fun UpdateNotice() {
+    val ctx = LocalContext.current
+    val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    val version = remember { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "" }
+    val seen = remember { p.getString("notifiedVersion", null) }
+    // 0.2以前から更新した場合は notifiedVersion がまだ無いため、初回確認で保存された版で判定する。
+    // 新規インストール（どちらも無い／現在の版）では表示しない。
+    val prevSeen = remember { p.getString("safetyAccepted", null) }
+    var show by remember { mutableStateOf(version.isNotEmpty() && seen != version && ((seen != null) || (!prevSeen.isNullOrEmpty() && prevSeen != version))) }
+    if (show) AlertDialog({}, title = { Text("Auralis $version に更新しました") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+            Text("更新内容")
+            listOf(
+                "マイリスト（自分で作るリスト）をCSVで書き出し／取り込みできるようになりました。マイリストの「リスト」タブから使えます。項目は リスト名・曲名・アーティスト・アルバム・ファイル名・場所・曲ID です。取り込みでは既存のリストを上書きせず、新しい曲だけ末尾に追加します",
+                "タブを横にスワイプしたあと、画面が再読み込みされるようなアニメーションが出ないようにしました（指に追従する横移動はそのままです）"
+            ).forEach { Text("・$it", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+        } },
+        confirmButton = { IconLabelButton({ p.edit().putString("notifiedVersion", version).apply(); show = false }, IconCheck, "閉じる") })
+}
+
 /** 版ごとに一度、利用前に注意事項を確認してもらう */
 @Composable
 fun FirstRunNotice() {

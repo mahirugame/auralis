@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
             AuralisTheme(light) { Surface(Modifier.fillMaxSize()) {
                 Screen(toggleTheme = { mode = (mode + 1) % 3; p.edit().putInt("themeMode", mode).putBoolean("light", mode == 1).apply() })
                 FirstRunNotice()
+                UpdateNotice()
             } } }
     }
 
