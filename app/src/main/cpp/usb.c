@@ -254,7 +254,7 @@ J(jint, write)(JNIEnv *e, jobject o, jobject bb, jint off, jint len, jint in, jb
         if (isFloat) { float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; break; } v = f >= 1 ? INT32_MAX : f <= -1 ? INT32_MIN : (int32_t)(f * 2147483648.0f); }
         /* 入力幅に合わせて左寄せする。16bit入力を24/32bit枠へ送るときの振幅不一致（ノイズの主因候補）を防ぐ */
         else for (int k = 0; k < in; k++) v |= (uint32_t)s[used + k] << (8 * (4 - in + k));
-        if (!isFloat && in == 2 && sub > 2) v <<= 8 * (sub - 2);
+        /* 追加の左寄せは不要(上のループで既に32bit枠へ左寄せ済み)。二重シフトは符号付きUBSanエラーと24/32bit枠での無音化を招くため除去 */
         int g = raw || dop ? 2 : guard(v);
         if (g == 1) { broken = 1; break; }
         if (gain >= 0 && gain < 1 && !raw && !dop) v = (int32_t)(v * (double)gain);

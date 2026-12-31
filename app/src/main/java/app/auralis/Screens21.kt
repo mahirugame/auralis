@@ -116,7 +116,7 @@ fun UpdatePanel() {
     val busy = UpdateJob.busy
     Text("更新元: ${Release.WEB}/releases", style = MaterialTheme.typography.bodySmall)
     Row(verticalAlignment = Alignment.CenterVertically) { Text("Beta版も受け取る", Modifier.weight(1f)); Switch(beta, { beta = it; if (!busy) UpdateJob.reset(); p.edit().putBoolean("betaChannel", it).apply() }) }
-    Row(verticalAlignment = Alignment.CenterVertically) { Text("起動時に自動確認（1日1回）", Modifier.weight(1f)); Switch(auto, { auto = it; p.edit().putBoolean("autoUpdate", it).apply() }) }
+    Row(verticalAlignment = Alignment.CenterVertically) { Text("自動確認（起動時・日付変更時、1日1回）", Modifier.weight(1f)); Switch(auto, { auto = it; p.edit().putBoolean("autoUpdate", it).apply() }) }
     Button({
         if (UpdateJob.beginChecking()) scope.launch { withContext(Dispatchers.IO) {
             runCatching { val f = Updater.check(ctx, beta); UpdateJob.checked(f, f?.let { "新しい版 ${it.tag}" } ?: "新しい版はありません") }

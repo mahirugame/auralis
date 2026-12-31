@@ -12,7 +12,11 @@ import androidx.media3.session.*
 import com.google.common.util.concurrent.Futures
 
 class PlaybackService : MediaSessionService() {
-    companion object { @Volatile var running = false }
+    companion object {
+        @Volatile var running = false
+        /** 日付単位の自動確認が実行中かどうか（画面側と共有して二重確認を防ぐ） */
+        @Volatile var dailyCheckRunning = false
+    }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
     private lateinit var am: AudioManager
@@ -198,6 +202,34 @@ class PlaybackService : MediaSessionService() {
         override fun onReceive(c: android.content.Context, i: Intent) {
             if (!prefs.getBoolean("usb", false)) return // OFFの時はExoPlayerが処理する
             if (!prefs.getBoolean("usbActive", false) && SystemClock.elapsedRealtime() > prefs.getLong("usbOpenAt", 0) + 3000) player.pause()
+        }
+    }
+    /**
+     * 日付変更時の自動確認（0.4.3-beta）。サービス稼働中に日付が変わったら、その日の確認を試みる。
+     * 画面側（MainActivity）と「確認済み日」の記録を共有し、同じ日は二度確認しない。
+     * ここでは画面を出さず、結果だけを記録する（通知・スヌーズは画面側の起動時確認に任せる）。
+     * 自動ダウンロード・自動インストールはしない。登録は onCreate / onDestroy で1回だけ行う。
+     */
+    private val dateChanged = object : android.content.BroadcastReceiver() {
+        override fun onReceive(c: android.content.Context, i: Intent) {
+            if (i.action != Intent.ACTION_DATE_CHANGED) return
+            if (dailyCheckRunning) return
+            dailyCheckRunning = true
+            Thread {
+                try {
+                    runCatching {
+                        val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+                        if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                            Updater.check(applicationContext, prefs.getBoolean("betaChannel", true))
+                            // 成功（新しい版の有無にかかわらず）したときだけその日を記録する
+                            prefs.edit().putLong("updateChecked", System.currentTimeMillis())
+                                .putString("updateCheckedDate", today).apply()
+                        }
+                    }
+                } finally {
+                    dailyCheckRunning = false
+                }
+            }.start()
         }
     }
     private fun shizuku(state: String) { prefs.edit().putString("shizuku", state).apply(); log("Shizuku $state") }
@@ -406,6 +438,8 @@ class PlaybackService : MediaSessionService() {
         androidx.core.content.ContextCompat.registerReceiver(this, usb, f, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         androidx.core.content.ContextCompat.registerReceiver(this, noisy, android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        androidx.core.content.ContextCompat.registerReceiver(this, dateChanged, android.content.IntentFilter(Intent.ACTION_DATE_CHANGED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         prefs.edit().putString("shizuku", "未接続").apply()
         rikka.shizuku.Shizuku.addBinderReceivedListenerSticky(alive); rikka.shizuku.Shizuku.addBinderDeadListener(dead)
     }
@@ -513,7 +547,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         running = false
         save(); handler.removeCallbacksAndMessages(null); am.unregisterAudioDeviceCallback(devices)
-        unregisterReceiver(usb); unregisterReceiver(noisy); rikka.shizuku.Shizuku.removeBinderReceivedListener(alive); rikka.shizuku.Shizuku.removeBinderDeadListener(dead)
+        unregisterReceiver(usb); unregisterReceiver(noisy); runCatching { unregisterReceiver(dateChanged) }; rikka.shizuku.Shizuku.removeBinderReceivedListener(alive); rikka.shizuku.Shizuku.removeBinderDeadListener(dead)
         eq?.release(); prefs.unregisterOnSharedPreferenceChangeListener(changed); session.release(); player.release(); super.onDestroy()
     }
 }

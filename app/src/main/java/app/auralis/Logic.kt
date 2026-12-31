@@ -161,6 +161,30 @@ object Logic {
      */
     fun noticeShouldRecord(state: NoticeState): Boolean = state is NoticeState.Ready && state.body.isNotBlank()
     /**
+     * 日付単位の更新確認（0.4.3-beta）。確認した「端末ローカル日付」を覚えておき、
+     * 同じ日付では二度確認しない。日付が変われば前日23時台に確認済みでも再確認する。
+     * 従来の24時間スロットル（updateChecked）とは別に、日付単位で判定する。
+     * 時刻ではなく日付文字列で比較するため、タイムゾーン変更や端末時刻の
+     * 手動変更があっても壊れず、次に日付が一致しなくなれば再確認できる。
+     */
+    fun localDateKey(epochMillis: Long, zoneId: String?): String {
+        val zone = try { java.time.ZoneId.of(zoneId ?: java.time.ZoneId.systemDefault().id) }
+            catch (e: Exception) { java.time.ZoneId.systemDefault() }
+        return java.time.Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate().toString()
+    }
+    /** その日付で確認済みなら true。記録なし（null・空）は未確認として再確認する */
+    fun updateCheckedOn(lastCheckedDate: String?, today: String): Boolean =
+        !lastCheckedDate.isNullOrEmpty() && lastCheckedDate == today
+    /**
+     * 日付単位の自動確認を行うかどうか。
+     * - 設定で自動確認が OFF のときは行わない
+     * - 今日すでに対象日付で確認済みなら行わない（起動・再開・日付変更のどの経路からでも）
+     * - 確認に失敗した日は「確認済み」として記録しないので、その日中に
+     *   再起動・再開・日付変更ブロードキャストで再試行できる
+     */
+    fun shouldDailyUpdateCheck(autoEnabled: Boolean, lastCheckedDate: String?, today: String): Boolean =
+        autoEnabled && !updateCheckedOn(lastCheckedDate, today)
+    /**
      * 実効ゲイン。ReplayGain・スリープタイマーのフェード・アプリ内上限の積を
      * [0,1] にクランプする。どれか1つでも壊れた値（NaN・負・>1）が入っても
      * 上限1.0を超えず、音量0/1の境界で破裂しない。

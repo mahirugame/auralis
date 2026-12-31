@@ -220,4 +220,57 @@ class LogicTest {
         // 取得中（Loading）は表示も記録もしない。途中で終了しても記録されない
         assertEquals(false, Logic.noticeShouldRecord(Logic.NoticeState.Loading))
     }
+    @Test fun dailyCheckSameDaySkips() {
+        // 同じ日付で確認済みなら二度確認しない（起動・再開・日付変更のどの経路でも）
+        assertEquals(true, Logic.updateCheckedOn("2026-12-31", "2026-12-31"))
+        assertEquals(false, Logic.shouldDailyUpdateCheck(true, "2026-12-31", "2026-12-31"))
+        // 記録なし・空は未確認として確認する
+        assertEquals(false, Logic.updateCheckedOn(null, "2026-12-31"))
+        assertEquals(false, Logic.updateCheckedOn("", "2026-12-31"))
+        assertEquals(true, Logic.shouldDailyUpdateCheck(true, null, "2026-12-31"))
+    }
+    @Test fun dailyCheckNextDayRechecks() {
+        // 前日23時台に確認済みでも、日付が変われば改めて確認する（24時間スロットルとは別）
+        assertEquals(false, Logic.updateCheckedOn("2026-12-31", "2027-01-01"))
+        assertEquals(true, Logic.shouldDailyUpdateCheck(true, "2026-12-31", "2027-01-01"))
+        // 1週間前でも未確認日として確認する
+        assertEquals(true, Logic.shouldDailyUpdateCheck(true, "2026-12-24", "2026-12-31"))
+    }
+    @Test fun dailyCheckRespectsOffSetting() {
+        // 設定で自動確認が OFF のときは、日付変更時も含めて確認しない
+        assertEquals(false, Logic.shouldDailyUpdateCheck(false, null, "2026-12-31"))
+        assertEquals(false, Logic.shouldDailyUpdateCheck(false, "2026-12-30", "2026-12-31"))
+    }
+    @Test fun dailyCheckFailureRetriesSameDay() {
+        // 失敗した日は「確認済み」として記録しない設計を縛る：
+        // 記録が残らなければ（null のまま）同日中でも shouldDailyUpdateCheck は true のまま。
+        // つまり次回起動・再開・日付変更ブロードキャストで再試行できる。
+        val today = "2026-12-31"
+        assertEquals(true, Logic.shouldDailyUpdateCheck(true, null, today))
+        // 成功したときだけ記録される（記録後は同日中はもう確認しない）
+        assertEquals(false, Logic.shouldDailyUpdateCheck(true, today, today))
+    }
+    @Test fun localDateKeyUsesZone() {
+        // 2026-12-31T15:00:00Z は Tokyo では 2027-01-01 00:00ちょうど、UTC では 2026-12-31
+        val epoch = java.time.Instant.parse("2026-12-31T15:00:00Z").toEpochMilli()
+        assertEquals("2027-01-01", Logic.localDateKey(epoch, "Asia/Tokyo"))
+        assertEquals("2026-12-31", Logic.localDateKey(epoch, "UTC"))
+        // 1ミリ秒前は Tokyo ではまだ前日
+        assertEquals("2026-12-31", Logic.localDateKey(epoch - 1, "Asia/Tokyo"))
+        // 不正な zoneId でも例外にならず、システム既定へフォールバックする
+        val fallback = Logic.localDateKey(epoch, "Not/AZone")
+        assertEquals(true, fallback.matches(Regex("\\d{4}-\\d{2}-\\d{2}")))
+        // null でも例外にならない
+        assertEquals(true, Logic.localDateKey(epoch, null).matches(Regex("\\d{4}-\\d{2}-\\d{2}")))
+    }
+    @Test fun localDateKeyMidnightBoundary() {
+        // 深夜0時ちょうどは新しい日付。0時直前は前日のまま。
+        val tokyoMidnight = java.time.Instant.parse("2026-12-31T15:00:00Z").toEpochMilli() // 2027-01-01 00:00 Tokyo
+        assertEquals("2026-12-31", Logic.localDateKey(tokyoMidnight - 1, "Asia/Tokyo"))
+        assertEquals("2027-01-01", Logic.localDateKey(tokyoMidnight, "Asia/Tokyo"))
+        assertEquals("2027-01-01", Logic.localDateKey(tokyoMidnight + 1, "Asia/Tokyo"))
+        // 前日確認済み（2026-12-31）でも 0時を過ぎれば再確認対象になる
+        val today = Logic.localDateKey(tokyoMidnight, "Asia/Tokyo")
+        assertEquals(true, Logic.shouldDailyUpdateCheck(true, "2026-12-31", today))
+    }
 }

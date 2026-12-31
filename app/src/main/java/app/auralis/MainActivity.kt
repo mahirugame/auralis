@@ -134,6 +134,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(b)
         // 本体の音量ボタンはSTREAM_MUSICを調整する（設定画面の上限%でクランプはサービス側）
         volumeControlStream = android.media.AudioManager.STREAM_MUSIC
+        // 日付変更の受信は onCreate で1回だけ登録し、onDestroy で解除する（回転で二重登録しない）
+        androidx.core.content.ContextCompat.registerReceiver(this, dateChangedReceiver,
+            android.content.IntentFilter(android.content.Intent.ACTION_DATE_CHANGED),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         if (b == null) open(intent)
         setContent { val p = getSharedPreferences("state", MODE_PRIVATE)
             var mode by remember { mutableIntStateOf(p.getInt("themeMode", if (p.getBoolean("light", false)) 1 else 0)) }
@@ -192,6 +196,46 @@ class MainActivity : ComponentActivity() {
     }
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); open(intent) }
 
+    /**
+     * 毎日日付が変わったときの自動確認（0.4.3-beta）。
+     * 起動中・サービス稼働中に ACTION_DATE_CHANGED を受け取ったら、その日の確認を試みる。
+     * 起動していない深夜に日付が変わった場合は、起動時・再開時の確認（Screen内）で補う。
+     * 確認そのものは画面のダイアログを出さず、結果だけを記録する（見つかった場合は
+     * 次回画面表示時に起動時確認で通知する。自動ダウンロード・自動インストールはしない）。
+     * 登録は onCreate / onDestroy で1回だけ行い、回転や再構築で二重登録しない。
+     */
+    private val dateChangedReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+            if (intent.action != android.content.Intent.ACTION_DATE_CHANGED) return
+            val app = context.applicationContext
+            Thread {
+                if (PlaybackService.dailyCheckRunning) return@Thread
+                PlaybackService.dailyCheckRunning = true
+                try {
+                    runCatching {
+                        val prefs = app.getSharedPreferences("state", MODE_PRIVATE)
+                        val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+                        if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                            Updater.check(app, prefs.getBoolean("betaChannel", true))
+                            // 成功（新しい版の有無にかかわらず）したときだけその日を記録する。
+                            // 失敗時は記録せず、その日中に次回起動・再開で再試行できる。
+                            prefs.edit().putLong("updateChecked", System.currentTimeMillis())
+                                .putString("updateCheckedDate", today).apply()
+                            // 通知・スヌーズの既存フローは画面側の起動時確認に任せるため、
+                            // ここでは「確認済み日」だけを記録する（found は破棄する）
+                        }
+                    }
+                } finally {
+                    PlaybackService.dailyCheckRunning = false
+                }
+            }.start()
+        }
+    }
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(dateChangedReceiver) }
+        super.onDestroy()
+    }
+
     @Composable
     private fun Screen(vm: MainViewModel = viewModel(), toggleTheme: () -> Unit) {
         val perms = if (Build.VERSION.SDK_INT >= 33)
@@ -200,24 +244,59 @@ class MainActivity : ComponentActivity() {
         val ask = rememberLauncherForActivityResult(RequestMultiplePermissions()) { if (it[perms[0]] == true) vm.load() }
         var asked by rememberSaveable { mutableStateOf(false) } // 回転のたびに聞き直さない
         var updateFound by remember { mutableStateOf<Updater.Found?>(null) }
-        LaunchedEffect(Unit) { // 起動時の更新確認（1日1回まで、失敗しても表示しない）
+        // 日付単位の自動確認（0.4.3-beta）。起動時・再開時・日付変更ブロードキャストの
+        // どの経路からでも「確認済み日」で一元管理し、同じ日は二度確認しない。
+        // 旧24時間スロットル（updateChecked の時刻差）は使わず、日付文字列で判定する。
+        // 前日23時台に確認済みでも、日付が変われば改めて確認する。
+        // 確認に失敗した日は記録せず、その日中に次回再開で再試行できる。
+        // 設定で自動確認が OFF のときは確認しない。自動ダウンロード・自動インストールはしない。
+        suspend fun runDailyCheck() {
             val prefs = getSharedPreferences("state", MODE_PRIVATE)
-            prefs.edit().remove("driveKey").apply() // 2.1で入力したキーは使わない。バックアップにも残さない
-            val now = System.currentTimeMillis()
-            val last = prefs.getLong("updateChecked", 0)
-            if (prefs.getBoolean("autoUpdate", true) && now - last > 86_400_000) {
-                val found = withContext(Dispatchers.IO) { runCatching { Updater.check(applicationContext, prefs.getBoolean("betaChannel", true)) }.getOrNull() }
+            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
+            if (!Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) return
+            if (PlaybackService.dailyCheckRunning) return
+            PlaybackService.dailyCheckRunning = true
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { Updater.check(applicationContext, prefs.getBoolean("betaChannel", true)) }
+                }
+                if (result.isFailure) return // 確認できなかった日は記録しない（その日中に再試行できる）
+                val found = result.getOrNull()
+                // 完了時点の日付で記録する（深夜を跨いだ場合は完了した日を記録し、
+                // 同じ日に二度確認しない。開始日との差は最大でネットワーク待ち分のみ）
+                val doneAt = System.currentTimeMillis()
+                val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
+                prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday).apply()
                 if (found != null) {
-                    prefs.edit().putLong("updateChecked", now).apply()
                     val snoozedTag = prefs.getString("updateSnoozedTag", "") ?: ""
                     val snoozedUntil = prefs.getLong("updateSnoozedUntil", 0)
                     val alreadyNotified = prefs.getString("updateNotifiedTag", "") == found.tag
-                    val snoozing = snoozedTag == found.tag && now < snoozedUntil
+                    val snoozing = snoozedTag == found.tag && doneAt < snoozedUntil
                     if (!alreadyNotified && !snoozing) updateFound = found
-                } else {
-                    // 確認できなかった場合は前回の成功時刻を更新しない（次回起動で再試行する）
+                }
+            } finally {
+                PlaybackService.dailyCheckRunning = false
+            }
+        }
+        LaunchedEffect(Unit) { // 起動時の更新確認（日付単位で1日1回まで、失敗しても表示しない）
+            val prefs = getSharedPreferences("state", MODE_PRIVATE)
+            prefs.edit().remove("driveKey").apply() // 2.1で入力したキーは使わない。バックアップにも残さない
+            runDailyCheck()
+        }
+        // 再開時（バックグラウンドから戻ったとき）にも日付を再判定する。
+        // 起動していない深夜に日付が変わった場合はここでその日の確認を行う。
+        // rememberCoroutineScope は @Composable 呼び出しのため、
+        // DisposableEffect のブロック内ではなく Composable 直下で取得する。
+        val resumeScope = rememberCoroutineScope()
+        DisposableEffect(Unit) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    resumeScope.launch { runDailyCheck() }
                 }
             }
+            val owner = this@MainActivity
+            owner.lifecycle.addObserver(observer)
+            onDispose { owner.lifecycle.removeObserver(observer) }
         }
         updateFound?.let { f ->
             AlertDialog({ updateFound = null },
