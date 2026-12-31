@@ -28,7 +28,13 @@ object Usb {
     }
     /** 大音量ノイズの原因を実機で確認できるまで無効 */
     const val DISABLED = true
-    fun ready(ctx: Context) = !DISABLED && ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getBoolean("usb", false) &&
+    /**
+     * DAC direct出力（独自ドライバ）を許可するかどうか。設定 usb が true のときだけ許可する。
+     * 既定は false（OFF）で、その場合はAndroid標準のUSBオーディオ経由になる。
+     * DISABLED は後方互換のため残すが、判定には使わない。
+     */
+    fun allowed(ctx: Context) = Logic.usbDirectAllowed(ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getBoolean("usb", false))
+    fun ready(ctx: Context) = allowed(ctx) &&
         device(ctx)?.let { ctx.getSystemService(UsbManager::class.java).hasPermission(it) } == true
     fun why(ctx: Context) = when {
         !ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getBoolean("usb", false) -> "直接出力OFF"

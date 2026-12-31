@@ -39,6 +39,27 @@ object Logic {
         val nextIndex = if (failedIndex < index) index - 1 else index.coerceIn(ids.indices)
         return ResumeState(ids, nextIndex, 0)
     }
+    /**
+     * 実体プローブ（MediaMetadataRetrieverでdurationが読めるか）の結果から、
+     * そのファイルを開いてよいかを判定する。
+     * - ok=true: 中身は音声。再生してよい
+     * - ok=false かつ ffmpegCapable=true: DSF/DFF・APE・WV・TTA・MIDIなど
+     *   MediaMetadataRetriever が読めず FFmpegKit 経由で再生する形式。
+     *   ここでは弾かず、再生時の検証に委ねる
+     * - それ以外: 拡張子を偽装した非音声ファイル等。キューに入れない
+     */
+    fun probeAllows(ext: String?, ok: Boolean) =
+        ok || ext.orEmpty().lowercase() in setOf("dsf", "dff", "ape", "wv", "tta", "mid", "midi", "wma")
+    /** 実体プローブ済みとして記録するキー。ファイルの更新時刻が変われば別物として扱う */
+    fun probeKey(uri: String, stamp: Long) = "$uri|$stamp"
+    /** 実体プローブ済みかどうか。stamp が取れない（0以下）場合は毎回プローブする */
+    fun probeCached(cached: Set<String>, uri: String, stamp: Long) = stamp > 0 && probeKey(uri, stamp) in cached
+    /**
+     * DAC direct出力（libusb経由の独自ドライバ）を許可するかどうか。
+     * 設定値 usb が true のときだけ許可する。既定は false（OFF）で、その場合は
+     * 0.4-beta以前と同じくAndroid標準のUSBオーディオ経由になる。
+     */
+    fun usbDirectAllowed(usbSetting: Boolean) = usbSetting
     /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
     fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
     /** ファイル選択で開いた曲は個別の権限、ライブラリの曲はメディア権限で判定 */

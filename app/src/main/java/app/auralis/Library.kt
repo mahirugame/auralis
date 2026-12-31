@@ -192,6 +192,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Text("Auralis ${ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName}", color = StatusColors.info)
             var diag by remember { mutableStateOf("") }
             var note by remember { mutableStateOf("") }
+            var usbConfirm by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
             Group("安全と検証状況") { SafetyPanel() }
             Group("ご意見・不具合報告") { FeedbackPanel() }
@@ -240,9 +241,15 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
                 } }, IconSave, "接続中の機器に設定を保存")
             }
             Group("出力・USB・DSD") {
-            Caution("USB直接出力は大音量ノイズの報告があり無効です。DACの音量は小さくしてから接続してください")
+            Caution("DAC direct出力は不安定です。音が途切れる・音が出ない・初回再生で失敗する・DACによっては動作しない場合があります。大音量ノイズの報告があるため、DACの音量は最小にしてから接続してください")
             n.toString() // 切替で描き直す
-            Text("USB直接出力: 大音量ノイズの調査のため無効化中（通常出力で再生します）", color = StatusColors.error)
+            Text(if (p.getBoolean("usb", false)) "DAC direct出力: 許可中（独自ドライバ経由。不安定な場合があります）" else "DAC direct出力: オフ（Android標準のUSBオーディオで再生します）", color = if (p.getBoolean("usb", false)) StatusColors.warning else StatusColors.info)
+            IconLabelButton({ if (p.getBoolean("usb", false)) flip("usb") else usbConfirm = true }, IconVolume, "DAC direct出力を許可:" + if (p.getBoolean("usb", false)) "オン" else "オフ", tint = if (p.getBoolean("usb", false)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            if (usbConfirm) AlertDialog({ usbConfirm = false },
+                title = { Text("DAC direct出力を許可しますか") },
+                text = { Text("DAC direct出力（libusb経由の独自ドライバ）は不安定です。音が途切れる、音が出ない、初回再生で失敗する、DACによっては動作しない場合があります。大音量ノイズの報告があるため、DACの音量を最小にしてから使用してください。EQは効きません。") },
+                confirmButton = { IconLabelButton({ p.edit().putBoolean("usb", true).apply(); n++; usbConfirm = false; Usb.request(ctx) }, IconCheck, "承知して有効化") },
+                dismissButton = { IconLabelButton({ usbConfirm = false }, IconClose, "やめる") })
             Text("実機未検証の機能。EQは効きません。DSD(DoP/ネイティブ)は音量を下げられないので、DAC側の音量を最小にしてから使用。切替後はアプリを再起動", color = StatusColors.warning)
             IconLabelButton({ Usb.request(ctx) }, IconOpen, "USB DACの使用を許可")
             var db by remember(n) { mutableFloatStateOf(p.getInt("usbDb", -30).toFloat()) }
@@ -273,7 +280,8 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             n.toString() // 切替で描き直す
             val open = androidx.activity.compose.rememberLauncherForActivityResult(
                 androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                val audio = uris.filter { AudioFiles.isAudioUri(ctx, it) }
+                // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く
+                val audio = uris.filter { AudioFiles.isAudioUri(ctx, it) && AudioFiles.hasAudioBody(ctx, it) }
                 val rejected = uris.size - audio.size
                 audio.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
                 if (audio.isNotEmpty()) vm.play(audio.map { Song(it.toString(), "", "") }, 0)

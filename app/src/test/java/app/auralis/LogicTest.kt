@@ -50,6 +50,39 @@ class LogicTest {
         assertEquals(Logic.ResumeState(listOf("a", "bad"), 1, 0), Logic.withoutFailed(listOf("a", "bad", "c"), 1, 2))
         assertEquals(Logic.ResumeState(listOf("a", "b"), 1, 0), Logic.withoutFailed(listOf("a", "b"), 1, 9))
     }
+    @Test fun usbDirectGateFollowsUserSetting() {
+        // 既定（OFF）のときは独自ドライバ経路を使わない
+        assertEquals(false, Logic.usbDirectAllowed(false))
+        // ユーザーが設定で許可したときだけ独自ドライバ経路を許可する
+        assertEquals(true, Logic.usbDirectAllowed(true))
+    }
+    @Test fun probeGateRejectsFakeAudio() {
+        // 中身が音声（durationが読める）なら拡張子によらず通す
+        assertEquals(true, Logic.probeAllows("mp3", true))
+        assertEquals(true, Logic.probeAllows("flac", true))
+        // 拡張子を偽装した非音声ファイル（durationが読めない）は弾く
+        assertEquals(false, Logic.probeAllows("mp3", false))
+        assertEquals(false, Logic.probeAllows("wav", false))
+        assertEquals(false, Logic.probeAllows("jpg", false))
+        assertEquals(false, Logic.probeAllows(null, false))
+        // MediaMetadataRetriever が読めないが FFmpegKit で再生する正当な形式は弾かない
+        assertEquals(true, Logic.probeAllows("dsf", false))
+        assertEquals(true, Logic.probeAllows("dff", false))
+        assertEquals(true, Logic.probeAllows("ape", false))
+        assertEquals(true, Logic.probeAllows("wv", false))
+        assertEquals(true, Logic.probeAllows("tta", false))
+        assertEquals(true, Logic.probeAllows("mid", false))
+        assertEquals(true, Logic.probeAllows("wma", false))
+        assertEquals(true, Logic.probeAllows("DSF", false))
+    }
+    @Test fun probeCacheKeyIncludesStamp() {
+        assertEquals("content://x/1|123", Logic.probeKey("content://x/1", 123))
+        // 更新時刻が取れない場合は毎回プローブする（キャッシュを使わない）
+        assertEquals(false, Logic.probeCached(setOf("content://x/1|0"), "content://x/1", 0))
+        assertEquals(true, Logic.probeCached(setOf("content://x/1|123"), "content://x/1", 123))
+        // ファイルが差し替わったら（更新時刻が変わったら）再プローブする
+        assertEquals(false, Logic.probeCached(setOf("content://x/1|123"), "content://x/1", 456))
+    }
     @Test fun capNeverExceedsMax() { assertEquals(7, Logic.cap(15, 50)); assertEquals(15, Logic.cap(15, 200)) }
     @Test fun dimOnlyWhenSet() {
         assertEquals(1f, Logic.dim(0, 999_999), 0f); assertEquals(1f, Logic.dim(1, 60_000), 0f); assertEquals(0.5f, Logic.dim(1, 180_000), 0f)

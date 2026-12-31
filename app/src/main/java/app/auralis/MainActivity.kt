@@ -70,7 +70,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var playingTitle by mutableStateOf<String?>(null)
     private var pending: android.net.Uri? = null
     fun openExternal(uri: android.net.Uri) {
-        if (!AudioFiles.isAudioUri(getApplication(), uri)) {
+        // 拡張子偽装（中身が音声でない .mp3 等）も実体プローブで弾く
+        if (!AudioFiles.isAudioUri(getApplication(), uri) || !AudioFiles.hasAudioBody(getApplication(), uri)) {
             toast(getApplication(), "音声ファイルではないため再生できません")
             return
         }

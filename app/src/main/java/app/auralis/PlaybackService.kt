@@ -186,7 +186,12 @@ class PlaybackService : MediaSessionService() {
                     val token = gate.arm() // 再構築の後に、他の操作がなければ再開
                     handler.postDelayed({ if (Usb.ready(this@PlaybackService) && gate.consume(token)) player.play() }, 1200)
                 }
-            } else if (Usb.device(c) != null && i.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) Usb.request(c)
+            } else if (Usb.device(c) != null && i.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+                // 接続検知時に許可を促す。再生開始時まで待たないことで初回再生の失敗を減らす
+                prefs.edit().putString("usbState", "DAC接続。USB DACの使用を許可してください").apply()
+                log("USB DAC接続（許可待ち）")
+                Usb.request(c)
+            }
         }
     }
     private val noisy = object : android.content.BroadcastReceiver() {
@@ -200,7 +205,7 @@ class PlaybackService : MediaSessionService() {
     private val dead = rikka.shizuku.Shizuku.OnBinderDeadListener { shizuku("切断") }
 
     private fun buildPlayer() {
-        if (Usb.DISABLED) prefs.edit().putBoolean("usb", false).apply()
+        // DAC direct出力の許可は設定 usb に従う（既定OFF）。起動時に上書きしない
         prefs.edit().remove("restored").remove("usbLost").putBoolean("usbActive", false).apply()
         val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         player = ExoPlayer.Builder(this, renderers())
@@ -273,40 +278,59 @@ class PlaybackService : MediaSessionService() {
                 if (on) prefs.edit().remove("slept").apply(); log("playWhenReady=$on reason=$reason") }
             override fun onPlayerError(error: PlaybackException) {
                 log("再生エラー ${error.errorCodeName}")
-                if (prefs.getBoolean("usbLost", false)) { // 切断時は次の曲へ進めない
-                    prefs.edit().remove("usbLost").apply(); val was = player.playWhenReady; player.pause(); gate.onDisconnect(was); return
-                }
-                if (prefs.getBoolean("dsdRetry", false)) {
-                    prefs.edit().remove("dsdRetry").apply()
-                    val i = player.currentMediaItemIndex; val at = player.currentPosition
-                    player.stop(); player.seekTo(i, at); player.prepare(); return
-                }
-                val failed = player.currentMediaItem?.localConfiguration?.uri?.toString()
-                val tried = prefs.getStringSet("ffmpegRetry", emptySet())!!
-                if (failed != null && failed !in tried && Logic.canTranscode(error.errorCode)) {
-                    prefs.edit().putStringSet("ffmpegRetry", tried + failed).apply(); log("FFmpeg変換で再試行")
-                    val i = player.currentMediaItemIndex
-                    player.stop(); player.seekTo(i, 0); player.prepare(); return
-                }
-                if (++fails <= 3) {
-                    // 壊れた曲をキューと保存状態から外してから次へ進む。外さないと再起動で同じ曲から落ちる
-                    val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-                    val kept = Logic.withoutFailed(ids, player.currentMediaItemIndex, player.currentMediaItemIndex)
-                    player.stop()
-                    if (kept == null) {
-                        player.clearMediaItems()
-                        prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                        log("再生できない曲をキューから除去（キューが空になりました）")
-                        return
+                // 偽装ファイル等で再生エラーが起きてもアプリが落ちないよう、全体を例外安全にする。
+                // 処理中の同期例外（キュー構築・通知等）で落ちるとクラッシュループになるため、
+                // 最終手段としてプレイヤーを停止し、保存済みキューから失敗曲を確実に外す。
+                runCatching {
+                    if (prefs.getBoolean("usbLost", false)) { // 切断時は次の曲へ進めない
+                        prefs.edit().remove("usbLost").apply(); val was = player.playWhenReady; player.pause(); gate.onDisconnect(was); return@runCatching
                     }
-                    player.setMediaItems(kept.ids.map { named(it) }, kept.index, 0)
-                    prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
-                    log("再生できない曲をキューから除去して次へ")
-                    player.prepare()
-                    if (player.playWhenReady) player.play()
-                } else {
-                    player.pause()
-                    log("連続で再生エラーが続いたため停止しました")
+                    if (prefs.getBoolean("dsdRetry", false)) {
+                        prefs.edit().remove("dsdRetry").apply()
+                        val i = player.currentMediaItemIndex; val at = player.currentPosition
+                        player.stop(); player.seekTo(i, at); player.prepare(); return@runCatching
+                    }
+                    val failed = player.currentMediaItem?.localConfiguration?.uri?.toString()
+                    val tried = prefs.getStringSet("ffmpegRetry", emptySet()).orEmpty()
+                    if (failed != null && failed !in tried && Logic.canTranscode(error.errorCode)) {
+                        prefs.edit().putStringSet("ffmpegRetry", tried + failed).apply(); log("FFmpeg変換で再試行")
+                        val i = player.currentMediaItemIndex
+                        player.stop(); player.seekTo(i, 0); player.prepare(); return@runCatching
+                    }
+                    if (++fails <= 3) {
+                        // 壊れた曲をキューと保存状態から外してから次へ進む。外さないと再起動で同じ曲から落ちる
+                        val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+                        val kept = Logic.withoutFailed(ids, player.currentMediaItemIndex, player.currentMediaItemIndex)
+                        player.stop()
+                        if (kept == null) {
+                            player.clearMediaItems()
+                            prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                            log("再生できない曲をキューから除去（キューが空になりました）")
+                            return@runCatching
+                        }
+                        player.setMediaItems(kept.ids.map { named(it) }, kept.index, 0)
+                        prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
+                        log("再生できない曲をキューから除去して次へ")
+                        player.prepare()
+                        if (player.playWhenReady) player.play()
+                    } else {
+                        player.pause()
+                        log("連続で再生エラーが続いたため停止しました")
+                    }
+                }.onFailure { e ->
+                    // 最終手段: 落ちずに停止し、保存済みキューから現在の失敗曲を外す（次回起動で再び再生しない）
+                    log("再生エラー処理に失敗 ${e.message}")
+                    runCatching { player.pause(); player.stop() }
+                    runCatching {
+                        val saved = prefs.getString("queue", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty)
+                        val failedId = runCatching { player.getMediaItemAt(player.currentMediaItemIndex).mediaId }.getOrNull()
+                            ?: saved.getOrNull(prefs.getInt("index", 0))
+                        if (failedId != null && failedId in saved) {
+                            val kept = Logic.withoutFailed(saved, prefs.getInt("index", 0), saved.indexOf(failedId))
+                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
+                        }
+                    }
                 }
             }
         })
