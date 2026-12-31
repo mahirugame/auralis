@@ -1,4 +1,6 @@
 # 更新履歴
+## 0.4.6-beta (versionCode 12)
+- 修正: GitHub CI のエミュレータテストで失敗していた `SmokeTest.kt`（`playsWithDirectSetting`）の期待値を、0.4.5-beta の float 出力安全仕様（`usb=false` のときは `direct=true` でも非 float、`float=true` 明示時は `32bit float`、OFF 復帰時は非 float）に合わせて更新しました。アプリ本体の機能変更はありません
 ## 0.4.5-beta (versionCode 11)
 - 修正: FFmpegKit 6.1.4 同梱の `libavdevice.so` / `libavdevice_neon.so` で `PLATFORM_hid_*` 未定義シンボルにより `dlopen` が失敗する問題を、最小スタブ（`LIBAVDEVICE_60` の10シンボル提供）への置換で解消しました。これにより「ハイレゾが本物か確認」および FFmpeg 変換経路のロード失敗を防ぎます（実機未検証）
 - 修正: `DsdSource` の FFmpeg 変換エンコーダ指定の誤記（`pcm32_s32le`）を正しい `pcm_s32le` に修正し、残った一時ファイル（`pcm32_tmp_` / `pcm32_in_`）と `AuthenticityCheck` の一時ファイルの後始末を追加しました

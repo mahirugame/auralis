@@ -7,7 +7,7 @@ val msettingsKeyAlias = System.getenv("MSETTINGS_RELEASE_KEY_ALIAS")
 val msettingsKeyPassword = System.getenv("MSETTINGS_RELEASE_KEY_PASSWORD")
 android {
     namespace = "app.auralis"; compileSdk = 36
-    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 11; versionName = "0.4.5-beta"
+    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 12; versionName = "0.4.6-beta"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") } }
     buildFeatures { compose = true }
     packaging {

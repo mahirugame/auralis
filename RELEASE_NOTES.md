@@ -1,3 +1,6 @@
+## Auralis 0.4.6-beta
+試験公開版です。**安全性と動作はすべての端末で確認されていません。** 利用前にREADMEの検証状況をご確認ください。
+- 修正: GitHub CI のエミュレータテストで失敗していた `SmokeTest.kt`（`playsWithDirectSetting`）の期待値を、0.4.5-beta の float 出力安全仕様（`usb=false` のときは `direct=true` でも非 float、`float=true` 明示時は `32bit float`、OFF 復帰時は非 float）に合わせて更新しました。アプリ本体の機能変更はありません
 ## Auralis 0.4.5-beta
 試験公開版です。**安全性と動作はすべての端末で確認されていません。** 利用前にREADMEの検証状況をご確認ください。
 - 修正: FFmpegKit 6.1.4 同梱の `libavdevice.so` / `libavdevice_neon.so` で `PLATFORM_hid_*` 未定義シンボルにより `dlopen` が失敗する問題を、最小スタブ（`LIBAVDEVICE_60` の10シンボル提供）への置換で解消しました。これにより「ハイレゾが本物か確認」および FFmpeg 変換経路のロード失敗を防ぎます（実機未検証）
