@@ -123,22 +123,36 @@ class SmokeTest {
         } finally { main { c.shuffleModeEnabled = false; c.repeatMode = 0; c.clearMediaItems(); c.release() } }
     }
 
-    /** Direct向け出力(DSPなし・float)をONにしても再生が進み、OFFへ戻せるか */
+    /** Direct向け出力(usb=false時は非float)・float明示ON時の再生と形式、およびOFF復帰を確かめる */
     @Test fun playsWithDirectSetting() {
         val p = app.getSharedPreferences("state", 0)
         val c = MediaController.Builder(app, SessionToken(app, ComponentName(app, PlaybackService::class.java))).buildAsync().get(20, TimeUnit.SECONDS)
         fun pos(): Long { var v = 0L; ins.runOnMainSync { v = c.currentPosition }; return v }
+        val id = wav("direct.wav", 20, 96000, 3) // 96kHz/24bit
+        val cases = listOf(
+            Triple(true, false, false),  // usb=false なら direct=true でも非float
+            Triple(false, true, false),  // float=true を明示すると 32bit float
+            Triple(false, false, false), // OFF復帰
+        )
         try {
-            for (on in listOf(true, false)) {
-                p.edit().remove("out").putBoolean("direct", on).commit(); Thread.sleep(1500) // 再構築を待つ
-                val id = wav("direct.wav", 20, 96000, 3) // 96kHz/24bit
+            for ((direct, flt, usb) in cases) {
+                p.edit().remove("out").putBoolean("direct", direct).putBoolean("float", flt).putBoolean("usb", usb).commit()
+                Thread.sleep(1500) // 再構築を待つ
                 ins.runOnMainSync { c.setMediaItem(mediaItem(id)); c.prepare(); c.play() }
                 Thread.sleep(3000); val a = pos(); Thread.sleep(2000); val b = pos()
-                android.util.Log.i("AuralisTest", "direct=$on $a->$b out=${p.getString("out", "-")} ${p.getString("backendNow", "-")}")
-                assertTrue("direct=$on 進まない: $a -> $b", b - a in 1000..3500)
-                if (on) assertTrue("形式が落ちている: ${p.getString("out", "-")}", p.getString("out", "") == "96000Hz 32bit float")
+                val out = p.getString("out", "").orEmpty()
+                android.util.Log.i("AuralisTest", "direct=$direct float=$flt usb=$usb $a->$b out=${out.ifEmpty { "-" }} ${p.getString("backendNow", "-")}")
+                assertTrue("direct=$direct float=$flt usb=$usb 進まない: $a -> $b", b - a in 1000..3500)
+                if (flt) {
+                    assertTrue("float形式が落ちている: $out", out == "96000Hz 32bit float")
+                } else {
+                    assertTrue("非floatのはずが想定外の形式: $out", out.startsWith("96000Hz ") && !out.contains("float"))
+                }
             }
-        } finally { p.edit().putBoolean("direct", false).commit(); ins.runOnMainSync { c.clearMediaItems(); c.release() } }
+        } finally {
+            p.edit().putBoolean("direct", false).putBoolean("float", false).putBoolean("usb", false).commit()
+            ins.runOnMainSync { c.clearMediaItems(); c.release() }
+        }
     }
 
     @Test fun playsGeneratedWav() {
