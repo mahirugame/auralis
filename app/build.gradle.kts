@@ -7,7 +7,7 @@ val msettingsKeyAlias = System.getenv("MSETTINGS_RELEASE_KEY_ALIAS")
 val msettingsKeyPassword = System.getenv("MSETTINGS_RELEASE_KEY_PASSWORD")
 android {
     namespace = "app.auralis"; compileSdk = 36
-    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 4; versionName = "0.3.1-beta"
+    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = 5; versionName = "0.3.2-beta"
         ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") } }
     buildFeatures { compose = true }
     // app/debug.keystore を置いた場合だけ使う。無ければ通常のdebug鍵

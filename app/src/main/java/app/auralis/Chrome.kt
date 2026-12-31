@@ -15,7 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
-
+import androidx.media3.common.Player
 /** 音源→処理→出力 を1秒ごとに読み直す。取得できない値は「-」 */
 @Composable
 private fun signal(): Triple<String, String, String> {
@@ -105,6 +105,15 @@ fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
     }
     val p = LocalContext.current.getSharedPreferences("state", Context.MODE_PRIVATE)
     var lift by remember { mutableFloatStateOf(p.getFloat("miniY", 0f)) }
+    // シャッフル／リピートの状態（全画面プレイヤーと同じプレイヤーの状態を共有。定期読み直しで追従）
+    var shuffleOn by remember { mutableStateOf(false) }
+    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
+    LaunchedEffect(vm.player) {
+        while (true) {
+            vm.player?.let { shuffleOn = it.shuffleModeEnabled; repeatMode = it.repeatMode }
+            delay(400)
+        }
+    }
     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, lift.toInt()) }
         .swipe(up = { vm.showPlayer = true }, down = { lift = 0f; p.edit().remove("miniY").apply() },
             left = { vm.player?.seekToNext() }, right = { vm.player?.seekToPrevious() })
@@ -112,11 +121,16 @@ fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
             change.consume(); lift = (lift + dragAmount.y).coerceIn(-420.dp.toPx(), 0f) } }) {
     Panel {
         // 大きな再生バー: アートワーク(72dp) + 曲名/アーティスト + 右側に再生・次へ。全体タップで再生画面
-        Row(Modifier.fillMaxWidth().heightIn(min = 88.dp).clickable { vm.showPlayer = true }.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 88.dp).clickable { vm.showPlayer = true }.padding(horizontal = 8.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             ArtworkImage(vm.playingId, song?.stamp ?: "", 72.dp)
-            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Column(Modifier.weight(1f).padding(horizontal = 8.dp)) {
                 Text(song?.title ?: vm.playingTitle ?: "再生中の曲はありません", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 Text(song?.artist ?: "", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            val shuffleSource = rememberPressSource()
+            IconButton({ vm.player?.let { it.shuffleModeEnabled = !it.shuffleModeEnabled; shuffleOn = it.shuffleModeEnabled } }, Modifier.size(48.dp).pressScale(shuffleSource), interactionSource = shuffleSource) {
+                Glyph(IconShuffle, "シャッフル" + if (shuffleOn) "オン" else "オフ", size = 28.dp,
+                    tint = if (shuffleOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
             val prevSource = rememberPressSource()
             IconButton({ vm.player?.seekToPrevious() }, Modifier.size(48.dp).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = 28.dp) }
@@ -124,6 +138,12 @@ fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
             IconButton({ vm.player?.toggle() }, Modifier.size(56.dp).pressScale(playSource, 0.94f), interactionSource = playSource) { MorphIcon(if (playing) IconPause else IconPlay, if (playing) "一時停止" else "再生", size = 36.dp) }
             val nextSource = rememberPressSource()
             IconButton({ vm.player?.seekToNext() }, Modifier.size(48.dp).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = 28.dp) }
+            val repeatSource = rememberPressSource()
+            IconButton({ vm.player?.let { it.repeatMode = (it.repeatMode + 1) % 3; repeatMode = it.repeatMode } }, Modifier.size(48.dp).pressScale(repeatSource), interactionSource = repeatSource) {
+                Glyph(if (repeatMode == Player.REPEAT_MODE_ONE) IconRepeatOne else IconRepeat,
+                    "リピート:" + listOf("オフ", "1曲", "全曲")[repeatMode], size = 28.dp,
+                    tint = if (repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             val expandSource = rememberPressSource()
             IconButton(expand, Modifier.size(48.dp).pressScale(expandSource), interactionSource = expandSource) { Glyph(IconExpandLess, "詳細", size = 28.dp) }
         }

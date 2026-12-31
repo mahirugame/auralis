@@ -53,8 +53,8 @@ fun PlaylistPicker(ids: List<String>, p: SharedPreferences, close: () -> Unit) {
     val lists = p.all.keys.filter { it.startsWith("pl:") }.sorted()
     fun create(songs: List<String>) {
         if (!LibraryOps.canCreate(name, p.all.keys)) { toast(ctx, "名前が空か、同じ名前があります"); return }
-        p.edit().putString("pl:${name.trim()}", songs.distinct().joinToString(",")).apply()
-        toast(ctx, "「${name.trim()}」を作成しました"); close()
+        p.edit().putString(LibraryOps.keyFor(name), songs.distinct().joinToString(",")).apply()
+        toast(ctx, "「${LibraryOps.displayName(name)}」を作成しました"); close()
     }
     AlertDialog(close, confirmButton = { IconLabelButton(close, IconClose, "閉じる") }, title = { Text("プレイリストに追加") }, text = {
         LazyColumn(Modifier.heightIn(max = 360.dp)) {
@@ -70,10 +70,10 @@ fun PlaylistPicker(ids: List<String>, p: SharedPreferences, close: () -> Unit) {
                     val now = LibraryOps.parse(p.getString(k, ""))
                     val next = LibraryOps.add(now, ids)
                     p.edit().putString(k, next.joinToString(",")).apply()
-                    toast(ctx, "${k.drop(3)}に${next.size - now.size}曲追加しました"); close()
+                    toast(ctx, "${LibraryOps.displayName(k)}に${next.size - now.size}曲追加しました"); close()
                 }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Glyph(IconQueue, "プレイリスト")
-                    Text(k.drop(3), Modifier.padding(start = 8.dp))
+                    Text(LibraryOps.displayName(k), Modifier.padding(start = 8.dp))
                 }
             }
         }

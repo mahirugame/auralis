@@ -56,7 +56,11 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                 "リスト" -> Column {
                     val csvExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
                         if (uri != null) note = runCatching {
-                            val lists = p.all.keys.filter { it.startsWith("pl:") }.sorted().associateWith { LibraryOps.parse(p.getString(it, "")) }
+                            val lists = linkedMapOf<String, List<String>>()
+                            for (k in p.all.keys.filter { it.startsWith("pl:") }.sorted()) {
+                                val n = LibraryOps.displayName(k)
+                                lists[n] = LibraryOps.add(lists[n].orEmpty(), LibraryOps.parse(p.getString(k, "")))
+                            }
                             val byId = vm.songs.associateBy { it.id }
                             ctx.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(ListCsv.exportText(lists) { id -> byId[id] }.toByteArray(Charsets.UTF_8)) }
                             "マイリストをCSVで書き出しました（${lists.size}件 / ${lists.values.sumOf { it.size }}曲）"
@@ -67,10 +71,13 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                             val text = ctx.contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
                             val known = vm.songs.mapTo(HashSet()) { it.id }
                             val existing = p.all.keys.filter { it.startsWith("pl:") }.associateWith { LibraryOps.parse(p.getString(it, "")) }
-                                .mapKeys { it.key.drop(3) }
+                                .mapKeys { LibraryOps.displayName(it.key) }
                             val r = ListCsv.importInto(existing, text) { it in known }
                             val e = p.edit()
-                            for ((name, ids) in r.lists) e.putString("pl:$name", ids.joinToString(","))
+                            // pl:付きで残っていた旧キーと同じ表示名のリストは、正規キーへ統合してから旧キーを消す（曲は失わない）
+                            val oldKeys = p.all.keys.filter { it.startsWith("pl:") }
+                            for (k in oldKeys) if (k in r.lists.keys.map { LibraryOps.keyFor(it) }) e.remove(k)
+                            for ((name, ids) in r.lists) e.putString(LibraryOps.keyFor(name), ids.joinToString(","))
                             e.apply(); version++
                             val createdText = if (r.created.isEmpty()) "なし" else r.created.joinToString("、")
                             "CSVを取り込みました: 取り込み ${r.importedRows}行（新規リスト ${r.created.size}件[${createdText}]に${r.addedToNew}曲 / 既存リストへ${r.addedToExisting}曲追加しました）" +
@@ -84,7 +91,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
                     LazyColumn(Modifier.weight(1f)) {
                         items(p.all.keys.filter { it.startsWith("pl:") }.sorted()) { k ->
-                            ListItem({ Text(k.drop(3)) }, Modifier.combinedClickable(
+                            ListItem({ Text(LibraryOps.displayName(k)) }, Modifier.combinedClickable(
                                 onLongClick = { deleting = k }) { tab = k },
                                 supportingContent = { Glyph(IconDelete, "長押しで削除") })
                         }
@@ -144,7 +151,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
         }
     }
     deleting?.let { k ->
-        AlertDialog({ deleting = null }, title = { Text("「${k.drop(3)}」を削除しますか") },
+        AlertDialog({ deleting = null }, title = { Text("「${LibraryOps.displayName(k)}」を削除しますか") },
             confirmButton = { IconLabelButton({ p.edit().remove(k).apply(); version++; deleting = null }, IconDelete, "削除") },
             dismissButton = { IconLabelButton({ deleting = null }, IconClose, "やめる") })
     }

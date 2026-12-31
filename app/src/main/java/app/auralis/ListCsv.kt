@@ -40,10 +40,11 @@ object ListCsv {
     fun exportText(lists: Map<String, List<String>>, info: (String) -> Song?): String = buildString {
         append(header.joinToString(","))
         for ((name, ids) in lists) {
+            val cleanName = LibraryOps.displayName(name)
             for (id in ids) {
                 val s = info(id)
                 append("\r\n")
-                append(listOf(name, s?.title ?: "", s?.artist ?: "", s?.album ?: "", s?.file ?: "", s?.path ?: "", id).joinToString(",") { esc(it) })
+                append(listOf(cleanName, s?.title ?: "", s?.artist ?: "", s?.album ?: "", s?.file ?: "", s?.path ?: "", id).joinToString(",") { esc(it) })
             }
         }
         append("\r\n")
@@ -99,13 +100,21 @@ object ListCsv {
      * [exists] は「そのIDの曲が現在のライブラリにあるか」を返す判定。
      */
     fun importInto(existing: Map<String, List<String>>, text: String, exists: (String) -> Boolean): Result {
+        // 既存リスト名にも pl: が残っている旧データがあれば表示名側にそろえる（曲は失わない）
+        val cleanedExisting = LinkedHashMap<String, MutableList<String>>()
+        for ((name, ids) in existing) {
+            val clean = LibraryOps.displayName(name)
+            val cur = cleanedExisting[clean]
+            if (cur == null) cleanedExisting[clean] = ids.toMutableList()
+            else for (id in ids) if (id !in cur) cur.add(id)
+        }
         val rows = parse(text)
-        if (rows.isEmpty()) return Result(existing, emptyList(), 0, 0, 0, 0)
+        if (rows.isEmpty()) return Result(cleanedExisting, emptyList(), 0, 0, 0, 0)
         val first = rows.first()
         val hasHeader = columnIndex(first, "list") >= 0 || columnIndex(first, "id") >= 0
         val idx = if (hasHeader) header.associateWith { columnIndex(first, it) } else header.mapIndexed { i, n -> n to i }.toMap()
         val out = LinkedHashMap<String, MutableList<String>>()
-        for ((name, ids) in existing) out[name] = ids.toMutableList()
+        for ((name, ids) in cleanedExisting) out[name] = ids
         val created = ArrayList<String>()
         var addedExisting = 0
         var addedNew = 0
@@ -116,7 +125,7 @@ object ListCsv {
                 val c = idx.getValue(name)
                 return if (c in r.indices) r[c].trim() else ""
             }
-            val name = col("list")
+            val name = LibraryOps.displayName(col("list"))
             val id = col("id")
             if (name.isEmpty() || id.isEmpty() || !exists(id)) { skipped++; continue }
             imported++
