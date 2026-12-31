@@ -132,7 +132,7 @@ private fun Controls(vm: MainViewModel, rev: Int) {
     if (pl == null || item == null) { Text("再生中の曲はありません"); return }
     val song = vm.songs.firstOrNull { it.id == item.mediaId }
     val meta = pl.mediaMetadata
-    var fav by remember(item.mediaId) { mutableStateOf(item.mediaId in p.getString("fav", "")!!.split(",")) }
+    var fav by remember(item.mediaId) { mutableStateOf(item.mediaId in p.getString("fav", "").orEmpty().split(",")) }
     Text(song?.title ?: meta.title?.toString() ?: "不明な曲", style = MaterialTheme.typography.headlineSmall)
     Text(song?.artist ?: meta.artist?.toString() ?: "")
     Text(song?.album ?: meta.albumTitle?.toString() ?: "")
@@ -167,7 +167,7 @@ private fun Controls(vm: MainViewModel, rev: Int) {
     }
     Row {
         IconButton({
-            val ids = p.getString("fav", "")!!.split(",").filter { it.isNotEmpty() && it != item.mediaId }
+            val ids = p.getString("fav", "").orEmpty().split(",").filter { it.isNotEmpty() && it != item.mediaId }
             fav = !fav
             p.edit().putString("fav", (if (fav) ids + item.mediaId else ids).joinToString(",")).apply()
         }, Modifier.size(48.dp)) { Box(Modifier.popOn(fav)) { MorphIcon(if (fav) IconStar else IconStarBorder, if (fav) "お気に入り" else "お気に入りに追加", tint = if (fav) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant) } }

@@ -14,7 +14,7 @@ class Admin : DeviceAdminReceiver() {
 object AdminDiag {
     fun log(c: Context, m: String) {
         val p = c.getSharedPreferences("state", Context.MODE_PRIVATE)
-        p.edit().putString("adminLog", (listOf("${java.util.Date()} $m") + p.getString("adminLog", "")!!.lines()).take(60).joinToString("\n")).apply()
+        p.edit().putString("adminLog", (listOf("${java.util.Date()} $m") + p.getString("adminLog", "").orEmpty().lines()).take(60).joinToString("\n")).apply()
     }
 
     /** PM(登録内容)、XML解析、DPM(有効化状態)を分けて調べる */

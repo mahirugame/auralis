@@ -9,6 +9,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 enum class Check(val label: String) { VERIFIED("検証済み"), PARTIAL("一部検証済み"), UNVERIFIED("未検証"), PROBLEM("問題あり") }
 
@@ -51,6 +53,10 @@ fun Caution(text: String) = Text("注意: $text", color = StatusColors.warning, 
  * 旧バージョンから更新して初めて開いたときに、その版の更新内容を一度だけ表示する。
  * 表示した版を SharedPreferences に保存するので、閉じれば再表示しない。
  * 新規インストール（保存済みの版が無い）では表示しない。
+ * 本文は GitHub Release（インストール中の版に対応するタグ）の本文を取得して表示する。
+ * 取得が終わるまでは何も表示しない（ダイアログ自体を描画しない）。
+ * オフライン等で取得できないときは予備文面（Logic.updateNoticeFallback）を表示するが、
+ * その場合は表示済みとして記録しない（次回オンライン時に正しい本文を表示し直す）。
  */
 @Composable
 fun UpdateNotice() {
@@ -61,16 +67,36 @@ fun UpdateNotice() {
     // 0.2以前から更新した場合は notifiedVersion がまだ無いため、初回確認で保存された版で判定する。
     // 新規インストール（どちらも無い／現在の版）では表示しない。
     val prevSeen = remember { p.getString("safetyAccepted", null) }
-    var show by remember { mutableStateOf(version.isNotEmpty() && seen != version && ((seen != null) || (!prevSeen.isNullOrEmpty() && prevSeen != version))) }
-    if (show) AlertDialog({}, title = { Text("Auralis $version に更新しました") },
+    val shouldShow = version.isNotEmpty() && seen != version && ((seen != null) || (!prevSeen.isNullOrEmpty() && prevSeen != version))
+    // 表示状態: 取得中（Loading）は何も表示しない。取得完了後に Ready / Failed へ遷移する
+    var state by remember { mutableStateOf<Logic.NoticeState>(Logic.NoticeState.Loading) }
+    var dismissed by remember { mutableStateOf(false) }
+    LaunchedEffect(shouldShow) {
+        if (shouldShow) {
+            val body = withContext(Dispatchers.IO) {
+                runCatching { Updater.installedReleaseBody(ctx) }.getOrNull()
+            }
+            // 取得が完了（成功・失敗・タイムアウトを含む）して初めて状態を確定させる
+            state = Logic.noticeStateOf(body)
+        }
+    }
+    if (shouldShow && !dismissed && Logic.noticeShouldShow(state)) AlertDialog({}, title = { Text("Auralis $version に更新しました") },
         text = { Column(Modifier.verticalScroll(rememberScrollState())) {
             Text("更新内容")
-            listOf(
-                "マイリスト（自分で作るリスト）をCSVで書き出し／取り込みできるようになりました。マイリストの「リスト」タブから使えます。項目は リスト名・曲名・アーティスト・アルバム・ファイル名・場所・曲ID です。取り込みでは既存のリストを上書きせず、新しい曲だけ末尾に追加します",
-                "タブを横にスワイプしたあと、画面が再読み込みされるようなアニメーションが出ないようにしました（指に追従する横移動はそのままです）"
-            ).forEach { Text("・$it", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp)) }
+            val s = state
+            if (s is Logic.NoticeState.Ready) {
+                Text(Logic.noticeBodyText(s.body), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+            } else {
+                // 取得失敗が確定したときだけ表示する予備文面。定義は Logic.updateNoticeFallback
+                Text(Logic.updateNoticeFallback, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+            }
         } },
-        confirmButton = { IconLabelButton({ p.edit().putString("notifiedVersion", version).apply(); show = false }, IconCheck, "閉じる") })
+        confirmButton = { IconLabelButton({
+            // 本文が取れたときだけ表示済みとして記録する。予備文面では記録せず、
+            // 次回オンラインで開いたときに正しい本文を表示し直せるようにする
+            if (Logic.noticeShouldRecord(state)) p.edit().putString("notifiedVersion", version).apply()
+            dismissed = true
+        }, IconCheck, "閉じる") })
 }
 
 /** 版ごとに一度、利用前に注意事項を確認してもらう */

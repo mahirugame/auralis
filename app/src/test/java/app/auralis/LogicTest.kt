@@ -91,6 +91,31 @@ class LogicTest {
     @Test fun oldProfileStillLoads() { assertEquals(6, Logic.profile("true,1,2,3,4,5")!!.first.size) }
     @Test fun peqProfileLoads() { assertEquals(9, Logic.profile("true,0,0,0,0,0,true,100,0,10,1000,0,10,8000,0,10")!!.second.size) }
     @Test fun offloadLabel() { assertEquals("Android AudioTrack / Offload", Logic.backend(true, null)) }
+    @Test fun effectiveGainStaysInRange() {
+        assertEquals(0f, Logic.effectiveGain(1f, 1f, 0f), 0f)
+        assertEquals(0f, Logic.effectiveGain(1f, 0f, 1f), 0f)
+        assertEquals(1f, Logic.effectiveGain(1f, 1f, 1f), 0f)
+        // どれか1つが >1 でも上限1.0を超えない（音量1で爆音にならない）
+        assertEquals(1f, Logic.effectiveGain(2f, 2f, 2f), 0f)
+        assertEquals(0.5f, Logic.effectiveGain(1f, 1f, 0.5f), 0f)
+        // 負値・NaNは0に潰す
+        assertEquals(0f, Logic.effectiveGain(-1f, 1f, 1f), 0f)
+        assertEquals(0f, Logic.effectiveGain(Float.NaN, 1f, 1f), 0f)
+        assertEquals(0f, Logic.effectiveGain(1f, Float.NaN, 1f), 0f)
+    }
+    @Test fun dbToGainNeverAmplifies() {
+        assertEquals(1f, Logic.dbToGain(0), 0f)
+        assertEquals(1f, Logic.dbToGain(6), 0f) // 正のdBも1.0（増幅しない）
+        assertEquals(0.001f, Logic.dbToGain(-60), 0.0001f)
+        assertEquals(0.0316f, Logic.dbToGain(-30), 0.001f)
+    }
+    @Test fun volumeStepRespectsCap() {
+        assertEquals(7, Logic.volumeStep(6, 1, 15, 50)) // cap50% = 7 が上限
+        assertEquals(7, Logic.volumeStep(7, 1, 15, 50)) // 上限を超えない
+        assertEquals(0, Logic.volumeStep(0, -1, 15, 100)) // 下限0
+        assertEquals(15, Logic.volumeStep(14, 1, 15, 100))
+        assertEquals(0, Logic.volumeStep(5, -1, 15, 0)) // cap0%は常に0
+    }
     @Test fun versionNumericCoreFirst() {
         assertEquals(true, Logic.isNewer("0.10", "0.2"))
         assertEquals(true, Logic.isNewer("v0.10-beta", "0.2-beta"))
@@ -106,5 +131,93 @@ class LogicTest {
         assertEquals(0, Logic.compareVersion("v0.1-beta", "0.1 Beta"))
         assertEquals(1, Logic.compareVersion("0.2-beta.2", "0.2-beta.1"))
         assertEquals(-1, Logic.compareVersion("0.2-beta", "0.2"))
+    }
+    @Test fun updateNoticeMatchesChangelog() {
+        // 公開時にGitHub Release本文へ入れる内容（RELEASE_NOTES.md）が
+        // CHANGELOG.md の最新版項目と対応していること。
+        // 更新内容ダイアログはGitHub本文を表示するため、本文の更新し忘れをここで縛る。
+        // テスト実行時の作業ディレクトリはモジュール直下（app/）想定だが、
+        // リポジトリ直下から実行される場合にも対応するため両方探す。
+        fun readAny(candidates: List<String>): String = candidates.firstNotNullOfOrNull { p ->
+            val f = java.io.File(p)
+            if (f.exists()) f.readText() else null
+        } ?: throw AssertionError("ファイルが見つかりません: $candidates")
+        val changelog = readAny(listOf("CHANGELOG.md", "../CHANGELOG.md", "app/CHANGELOG.md"))
+        val notes = readAny(listOf("RELEASE_NOTES.md", "../RELEASE_NOTES.md", "app/RELEASE_NOTES.md"))
+        val noteItems = notes.lines().filter { it.startsWith("- ") }.map { it.removePrefix("- ") }
+        // RELEASE_NOTES は最新版の項目（先頭の数項目）から始まる前提で、先頭側と対応を見る。
+        // 全項目数がCHANGELOG最新版より多い（過去項目を含む）場合は先頭分だけ切り出す。
+        val latest = Logic.latestChangelogItems(changelog)
+        val headItems = noteItems.take(latest.size)
+        assertEquals(true, Logic.updateNoticeMatches(changelog, headItems))
+        // 予備文面は取得失敗の案内であり、版の変更項目ではないこと
+        assertEquals(true, Logic.updateNoticeFallback.contains("取得できませんでした"))
+        assertEquals(true, Logic.updateNoticeFallback.contains("再取得"))
+    }
+    @Test fun updateNoticeGuardRejectsStaleText() {
+        // 別版の内容（旧項目のまま）なら対応チェックが落ちること。
+        // ガード自体が壊れて常時通過しないための反証テスト。
+        val items = listOf("DAC direct出力時のノイズの一部要因を直しました", "本体の音量ボタンからも音量を変更できるようにしました")
+        val changelog = "# 更新履歴\n## 0.4.2-beta (versionCode 8)\n" +
+            items.joinToString("\n") { "- $it" } + "\n## 0.4.1-beta\n- 旧項目\n"
+        assertEquals(true, Logic.updateNoticeMatches(changelog, items))
+        val stale = listOf(
+            "マイリスト（自分で作るリスト）をCSVで書き出し／取り込みできるようになりました。マイリストの「リスト」タブから使えます。項目は リスト名・曲名・アーティスト・アルバム・ファイル名・場所・曲ID です。取り込みでは既存のリストを上書きせず、新しい曲だけ末尾に追加します",
+            "タブを横にスワイプしたあと、画面が再読み込みされるようなアニメーションが出ないようにしました（指に追従する横移動はそのままです）"
+        )
+        assertEquals(false, Logic.updateNoticeMatches(changelog, stale))
+        assertEquals(false, Logic.updateNoticeMatches(changelog, items.dropLast(1)))
+        assertEquals(emptyList<String>(), Logic.latestChangelogItems("項目なし"))
+    }
+    @Test fun releaseBodyForMatchesInstalledTag() {
+        val releases = listOf(
+            "v0.4.1-beta" to "## Auralis 0.4.1-beta\n- 旧項目",
+            "v0.4.2-beta" to "## Auralis 0.4.2-beta\n- 新項目",
+            "v0.4.3-beta" to null
+        )
+        // インストール中の版に対応する本文を選ぶ（プレリリース含む）
+        assertEquals(true, Logic.releaseBodyFor("0.4.2-beta", releases)!!.contains("新項目"))
+        assertEquals(true, Logic.releaseBodyFor("0.4.1-beta", releases)!!.contains("旧項目"))
+        // "v" の有無・大文字小文字は無視する
+        assertEquals(true, Logic.releaseBodyFor("V0.4.2-BETA", releases)!!.contains("新項目"))
+        // 本文なし・該当タグなし・空の版名では null（予備文面にフォールバック）
+        assertEquals(null, Logic.releaseBodyFor("0.4.3-beta", releases))
+        assertEquals(null, Logic.releaseBodyFor("9.9.9-beta", releases))
+        assertEquals(null, Logic.releaseBodyFor("", releases))
+        assertEquals(null, Logic.releaseBodyFor("0.4.2-beta", listOf("v0.4.2-beta" to "  ")))
+    }
+    @Test fun noticeBodyTextStripsMarkdown() {
+        val body = "## Auralis 0.4.2-beta\n\n- 修正: **太字** と `code` と [リンク](https://example.com) です\n![画像](https://example.com/x.png)\n\n\n次の行"
+        val out = Logic.noticeBodyText(body)
+        assertEquals(false, out.contains("##"))
+        assertEquals(false, out.contains("**"))
+        assertEquals(false, out.contains("`"))
+        assertEquals(false, out.contains("!["))
+        assertEquals(false, out.contains("https://example.com)"))
+        assertEquals(true, out.contains("リンク"))
+        assertEquals(true, out.contains("Auralis 0.4.2-beta"))
+        assertEquals(false, out.contains("\n\n\n"))
+        // 長すぎる本文は省略表示で切る
+        val long = Logic.noticeBodyText("あ".repeat(5000))
+        assertEquals(true, long.length <= 4100)
+        assertEquals(true, long.contains("続きはGitHub"))
+    }
+    @Test fun noticeRecordsOnlyWhenFetched() {
+        // 取得中は何も表示しない。取得が終わるまでダイアログを描画しない。
+        assertEquals(false, Logic.noticeShouldShow(Logic.NoticeState.Loading))
+        // 取得成功（本文あり）で初めて表示し、表示済みとして記録する
+        val ready = Logic.noticeStateOf("## Auralis 0.4.2-beta\n- 項目")
+        assertEquals(true, ready is Logic.NoticeState.Ready)
+        assertEquals(true, Logic.noticeShouldShow(ready))
+        assertEquals(true, Logic.noticeShouldRecord(ready))
+        // 取得失敗（null・空・空白）では失敗案内を表示するが、表示済みにはしない（次回取り直す）
+        for (bad in listOf<String?>(null, "", "   ")) {
+            val failed = Logic.noticeStateOf(bad)
+            assertEquals(true, failed is Logic.NoticeState.Failed)
+            assertEquals(true, Logic.noticeShouldShow(failed))
+            assertEquals(false, Logic.noticeShouldRecord(failed))
+        }
+        // 取得中（Loading）は表示も記録もしない。途中で終了しても記録されない
+        assertEquals(false, Logic.noticeShouldRecord(Logic.NoticeState.Loading))
     }
 }

@@ -37,7 +37,7 @@ class PlaybackService : MediaSessionService() {
     private fun log(m: String) {
         val t = java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
         prefs.edit().putString("log", (listOf("$t $m play=${player.isPlaying} vol=${am.getStreamVolume(AudioManager.STREAM_MUSIC)} backend=${prefs.getString("backendNow", "-")} shizuku=${prefs.getString("shizuku", "-")}") +
-            prefs.getString("log", "")!!.lines()).take(100).joinToString("\n")).apply()
+            prefs.getString("log", "").orEmpty().lines()).take(100).joinToString("\n")).apply()
     }
     private fun renderers() = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink = UsbSink(context,
@@ -79,8 +79,8 @@ class PlaybackService : MediaSessionService() {
         val tags = player.currentTracks.groups.filter { it.isSelected }.map { it.getTrackFormat(0) }
             .firstOrNull { it.sampleMimeType?.startsWith("audio") == true }
         val db = Regex("(?i)replaygain_track_gain[^-+0-9]*([-+]?[0-9.]+)").find(tags?.metadata.toString())?.groupValues?.get(1)?.toFloatOrNull()
-        gain = if (prefs.getBoolean("rg", false) && !prefs.getBoolean("direct", false) && db != null) Math.pow(10.0, db / 20.0).toFloat().coerceAtMost(1f) else 1f
-        player.volume = gain * fade
+        gain = if (prefs.getBoolean("rg", false) && !prefs.getBoolean("direct", false) && db != null) Math.pow(10.0, db / 20.0).toFloat().coerceIn(0f, 1f) else 1f
+        player.volume = Logic.effectiveGain(1f, fade, gain)
         if (tags != null && Build.VERSION.SDK_INT >= 34) runCatching { bitPerfect(tags.sampleRate, tags.channelCount) }.onFailure { log("USB $it") }
         if (tags != null) prefs.edit().putInt("srcRate", tags.sampleRate).putInt("srcBits", when (tags.pcmEncoding) {
             C.ENCODING_PCM_16BIT -> 16; C.ENCODING_PCM_24BIT -> 24; C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32; else -> 0 }).apply()
@@ -144,7 +144,7 @@ class PlaybackService : MediaSessionService() {
                     val dim = Logic.dim(prefs.getInt("dimMin", 0), System.currentTimeMillis() - prefs.getLong("sleepStart", 0))
                     fade = (left / 30_000f).coerceAtMost(1f) * dim
                 }
-                player.volume = gain * fade
+                player.volume = Logic.effectiveGain(1f, fade, gain)
             }
             if (++ticks % 15 == 0) save()
             if (player.isPlaying && power.isInteractive) notification.refresh() // 画面が消えている間は更新しない
@@ -231,7 +231,7 @@ class PlaybackService : MediaSessionService() {
                     .putString("backendNow", Logic.backend(config.offload, capable)).apply()
             }
         })
-        val ids = prefs.getString("queue", "")!!.split(",").filter { it.isNotEmpty() }
+        val ids = prefs.getString("queue", "").orEmpty().split(",").filter { it.isNotEmpty() }
         if (ids.isNotEmpty()) {
             // 壊れた曲がキューに残っていると起動のたびに同じ場所で落ちるため、復元前に弾く
             val valid = AudioFiles.playableIds(this, ids)
@@ -258,7 +258,7 @@ class PlaybackService : MediaSessionService() {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) gate.onUserRequest()
                 save()
                 val id = item?.mediaId ?: return
-                val h = prefs.getString("history", "")!!.split(",").filter { it.isNotEmpty() && it != id }
+                val h = prefs.getString("history", "").orEmpty().split(",").filter { it.isNotEmpty() && it != id }
                 reshuffleAtEnd()
                 prefs.edit().putString("history", (listOf(id) + h).take(100).joinToString(",")).apply()
             }
@@ -271,7 +271,7 @@ class PlaybackService : MediaSessionService() {
             override fun onTracksChanged(tracks: Tracks) = dsp()
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) fails = 0
-                if (state == Player.STATE_ENDED) { save(); stopSelf() }
+                if (state == Player.STATE_ENDED) { save() } // 終了後もサービスは残す（次曲・再開・通知操作を止めない）
             }
             override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) {
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) gate.onUserRequest()
@@ -367,12 +367,12 @@ class PlaybackService : MediaSessionService() {
                     val min = args.getInt("min")
                     sleepAt = if (min > 0) SystemClock.elapsedRealtime() + min * 60_000L else 0
                     prefs.edit().remove("slept").putLong("sleepStart", System.currentTimeMillis()).putLong("sleepWall", if (min > 0) System.currentTimeMillis() + min * 60_000L else 0).apply()
-                    fade = 1f; player.volume = gain
+                    fade = 1f; player.volume = Logic.effectiveGain(1f, fade, gain)
                 }
             override fun onPlaybackResumption(s: MediaSession, c: MediaSession.ControllerInfo):
                     com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
                 // 壊れた曲が残っているキューを再開すると同じ場所で落ちるため、先に弾く
-                val savedIds = prefs.getString("queue", "")!!.split(",").map(String::trim).filter(String::isNotEmpty)
+                val savedIds = prefs.getString("queue", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty)
                 val validIds = AudioFiles.playableIds(this@PlaybackService, savedIds)
                 if (validIds.size != savedIds.size) {
                     val kept = Logic.resumeState(validIds.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
@@ -438,7 +438,7 @@ class PlaybackService : MediaSessionService() {
             else { // まとめて読み、曲ごとの問い合わせを避ける
                 val video = id.startsWith("v")
                 contentResolver.query(if (video) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    arrayOf("_id", "_display_name"), null, null, null)?.use { while (it.moveToNext()) names[(if (video) "v" else "") + it.getString(0)] = it.getString(1) ?: "" }
+                    arrayOf("_id", "_display_name"), null, null, null)?.use { while (it.moveToNext()) { val nid = it.getString(0); if (nid != null) names[(if (video) "v" else "") + nid] = it.getString(1) ?: "" } }
             }
         }
         val name = names[id]
@@ -466,7 +466,7 @@ class PlaybackService : MediaSessionService() {
     private fun prepareExternal() {
         if (player.mediaItemCount == 0) {
             // 履歴に壊れた曲が残っていると起動直後に落ちるため、検証してから使う
-            var ids = AudioFiles.playableIds(this, prefs.getString("history", "")!!.split(",").map(String::trim).filter(String::isNotEmpty))
+            var ids = AudioFiles.playableIds(this, prefs.getString("history", "").orEmpty().split(",").map(String::trim).filter(String::isNotEmpty))
             if (ids.isEmpty()) ids = runCatching {
                 contentResolver.query(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "is_music != 0", null, "title")
                     ?.use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }.orEmpty()

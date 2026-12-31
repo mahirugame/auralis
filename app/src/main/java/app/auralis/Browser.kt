@@ -29,10 +29,11 @@ private fun children(ctx: Context, tree: Uri, doc: String): List<Node> {
         ?: throw java.io.IOException("このフォルダは開けません")
     return cursor.use { c -> buildList {
         while (c.moveToNext()) {
+            val docId = c.getString(0) ?: continue
             val name = c.getString(1) ?: continue
             val mime = c.getString(2) ?: ""
             val dir = mime == Document.MIME_TYPE_DIR
-            add(Node(c.getString(0), name, dir, c.getLong(3), c.getLong(4),
+            add(Node(docId, name, dir, c.getLong(3), c.getLong(4),
                 !dir && (mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in extensions)))
         }
     } }

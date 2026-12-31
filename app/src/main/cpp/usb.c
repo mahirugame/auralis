@@ -252,12 +252,15 @@ J(jint, write)(JNIEnv *e, jobject o, jobject bb, jint off, jint len, jint in, jb
     while (used + in <= len && RING - (wr - rd) >= (size_t)(sub * (mono2 + 1)) && wr - rd < (size_t)(rate / 2) * frame) {
         int32_t v = 0;
         if (isFloat) { float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; break; } v = f >= 1 ? INT32_MAX : f <= -1 ? INT32_MIN : (int32_t)(f * 2147483648.0f); }
+        /* 入力幅に合わせて左寄せする。16bit入力を24/32bit枠へ送るときの振幅不一致（ノイズの主因候補）を防ぐ */
         else for (int k = 0; k < in; k++) v |= (uint32_t)s[used + k] << (8 * (4 - in + k));
+        if (!isFloat && in == 2 && sub > 2) v <<= 8 * (sub - 2);
         int g = raw || dop ? 2 : guard(v);
         if (g == 1) { broken = 1; break; }
         if (gain >= 0 && gain < 1 && !raw && !dop) v = (int32_t)(v * (double)gain);
         /* 桁が失われる場合だけTPDFディザ。そうでなければ値をそのまま送る */
-        if (!raw && !dop && devres < 32 && (gain < 1 || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
+        /* gain=1で桁落ちも無い場合はディザしない（二重ディザによる低レベルノイズを避ける） */
+        if (!raw && !dop && devres < 32 && ((gain >= 0 && gain < 1) || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
             int64_t lsb = (int64_t)1 << (32 - devres), q = v;
             seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; int64_t a = seed % lsb;
             seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; q += a - (int64_t)(seed % lsb) + lsb / 2;

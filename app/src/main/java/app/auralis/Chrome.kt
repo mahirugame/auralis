@@ -27,9 +27,9 @@ private fun signal(): Triple<String, String, String> {
         val usb = p.getBoolean("usb", false) && p.getBoolean("usbActive", false)
         val applied = if (usb) listOfNotNull("EQなし", "ReplayGain".takeIf { p.getBoolean("rg", false) },
             "アプリ音量${p.getInt("usbDb", -30)}dB").joinToString("・") else ""
-        return Triple(p.getString("src", "-")!!.removePrefix("audio/"),
+        return Triple(p.getString("src", "-").orEmpty().removePrefix("audio/"),
             if (usb) applied else if (p.getBoolean("direct", false)) "EQなし" else dsp.ifEmpty { "DSPなし" },
-            if (usb) p.getString("usbState", "-")!! else p.getString("backendNow", "-")!!)
+            if (usb) p.getString("usbState", "-").orEmpty() else p.getString("backendNow", "-").orEmpty())
     }
     var value by remember { mutableStateOf(read()) }
     LaunchedEffect(Unit) { while (true) { value = read(); delay(1000) } }

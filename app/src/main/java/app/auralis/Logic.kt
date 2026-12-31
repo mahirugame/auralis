@@ -60,6 +60,122 @@ object Logic {
      * 0.4-beta以前と同じくAndroid標準のUSBオーディオ経由になる。
      */
     fun usbDirectAllowed(usbSetting: Boolean) = usbSetting
+    /**
+     * GitHubから更新内容を取得できなかったときに表示する予備文面。
+     * 版ごとの変更項目ではなく、取得失敗の案内にする（主表示はGitHub Release本文）。
+     * この文面を表示したときは「表示済み」として記録しない（noticeShouldRecord 参照）。
+     * 次回アプリを開いたときに再取得を試みる。
+     */
+    val updateNoticeFallback = "更新内容を取得できませんでした。次回アプリを開いたときに再取得します。"
+    /** CHANGELOG.md の最新版（先頭の ## 見出し）項目だけを取り出す。検証テスト用 */
+    fun latestChangelogItems(changelog: String): List<String> {
+        val lines = changelog.lines()
+        val start = lines.indexOfFirst { it.startsWith("## ") }
+        if (start < 0) return emptyList()
+        val end = lines.drop(start + 1).indexOfFirst { it.startsWith("## ") }
+        val section = if (end < 0) lines.drop(start + 1) else lines.subList(start + 1, start + 1 + end)
+        return section.filter { it.startsWith("- ") }.map { it.removePrefix("- ") }
+    }
+    /**
+     * GitHub Release本文が CHANGELOG.md の最新版と対応しているか検証する。
+     * 主表示がGitHub本文になったため、アプリ内文面の検証ではなく、
+     * 「公開時に本文へ入れる内容（RELEASE_NOTES.md）が最新版と食い違っていないか」を縛る。
+     * 対応の定義: 項目数が一致し、各項目について「CHANGELOG側の項目に
+     * Release本文側の項目の先頭20文字が含まれる」またはその逆が成り立つ。
+     */
+    fun updateNoticeMatches(changelog: String, releaseItems: List<String>): Boolean {
+        val items = latestChangelogItems(changelog)
+        if (items.isEmpty() || items.size != releaseItems.size) return false
+        return items.zip(releaseItems).all { (c, n) ->
+            val head = n.take(20)
+            c.contains(head) || n.contains(c.take(20))
+        }
+    }
+    /**
+     * インストール中の版に対応するRelease本文を選ぶ。タグ名（v0.4.2-beta 等）を
+     * versionName（0.4.2-beta）と突き合わせる。先頭の "v" の有無と大文字小文字は
+     * 無視する。見つからなければ null（予備文面にフォールバック）。
+     * プレリリースも含めて探す前提（呼び出し側がプレリリース含む一覧を渡す）。
+     */
+    fun releaseBodyFor(versionName: String, releases: List<Pair<String, String?>>): String? {
+        val want = versionName.trim().removePrefix("v").removePrefix("V").lowercase()
+        if (want.isEmpty()) return null
+        for ((tag, body) in releases) {
+            val t = tag.trim().removePrefix("v").removePrefix("V").lowercase()
+            if (t == want && !body.isNullOrBlank()) return body
+        }
+        return null
+    }
+    /**
+     * GitHub Release本文（Markdown）をダイアログ表示用に整形する。
+     * - 見出し記号（#）・強調記号（**）・コード記法（`）・リンク記法 [text](url) は除去し、
+     *   リンクは表示テキストだけ残す
+     * - 画像記法 ![alt](url) は行ごと除去する
+     * - 連続する空行は1つに圧縮する
+     * - 長すぎる本文は先頭から切り、末尾に省略を明示する（画面からはみ出させない）
+     */
+    fun noticeBodyText(body: String, maxChars: Int = 4000): String {
+        val linkRe = Regex("""!?\[([^\]]*)\]\([^)]*\)""")
+        val lines = body.lines().mapNotNull { raw ->
+            val line = raw.trim()
+            if (line.startsWith("![")) null else line
+        }.map { line ->
+            var s = linkRe.replace(line) { it.groupValues[1] }
+            s = s.replace(Regex("""^#{1,6}\s*"""), "")
+            s = s.replace("**", "").replace("`", "").trim()
+            s
+        }
+        val sb = StringBuilder()
+        var prevBlank = true
+        for (l in lines) {
+            if (l.isEmpty()) { if (!prevBlank && sb.isNotEmpty()) sb.append("\n"); prevBlank = true }
+            else { sb.append(l).append("\n"); prevBlank = false }
+        }
+        var out = sb.toString().trim()
+        if (out.length > maxChars) out = out.take(maxChars).trimEnd() + "\n…（続きはGitHubのReleaseページで確認できます）"
+        return out
+    }
+    /**
+     * 更新内容ダイアログの表示状態。取得が終わるまでは何も表示しない。
+     * - Loading: 取得中。ダイアログ自体を描画しない（予備文面の先出しも禁止）
+     * - Ready: GitHub本文が取れた。確定した本文を表示する
+     * - Failed: 取得失敗（オフライン・タイムアウト・APIエラー・本文なし等）が
+     *   確定した。失敗案内を表示する
+     */
+    sealed class NoticeState {
+        object Loading : NoticeState()
+        data class Ready(val body: String) : NoticeState()
+        object Failed : NoticeState()
+    }
+    /** 取得結果（本文あり／なし）から表示状態を決める。null・空白は失敗として確定する */
+    fun noticeStateOf(fetchedBody: String?): NoticeState =
+        if (fetchedBody.isNullOrBlank()) NoticeState.Failed else NoticeState.Ready(fetchedBody)
+    /** その状態でダイアログを描画してよいか。取得中（Loading）は描画しない */
+    fun noticeShouldShow(state: NoticeState): Boolean = state !is NoticeState.Loading
+    /**
+     * 更新内容ダイアログで「表示済みとして記録してよいか」を判定する。
+     * - GitHubから本文が取れたとき（Ready）だけ記録する（その版は二度と表示しない）
+     * - 取得中（Loading）・取得失敗（Failed、予備文面を表示したとき）では記録しない。
+     *   オフラインで初回表示を逃しても、次回オンラインで開いたときに
+     *   正しい本文を表示し直せるようにする。取得中にアプリが終了しても記録しない。
+     */
+    fun noticeShouldRecord(state: NoticeState): Boolean = state is NoticeState.Ready && state.body.isNotBlank()
+    /**
+     * 実効ゲイン。ReplayGain・スリープタイマーのフェード・アプリ内上限の積を
+     * [0,1] にクランプする。どれか1つでも壊れた値（NaN・負・>1）が入っても
+     * 上限1.0を超えず、音量0/1の境界で破裂しない。
+     */
+    fun effectiveGain(appGain: Float, fade: Float, replayGain: Float): Float {
+        fun c(v: Float) = if (v.isNaN()) 0f else v.coerceIn(0f, 1f)
+        return (c(appGain) * c(fade) * c(replayGain)).coerceIn(0f, 1f)
+    }
+    /** dBから線形ゲイン。上限は0dB=1.0。正のdBも1.0に潰す（増幅しない） */
+    fun dbToGain(db: Int): Float = if (db >= 0) 1f else Math.pow(10.0, db / 20.0).toFloat().coerceIn(0f, 1f)
+    /** ハードウェア音量キーの1段移動。cap%上限でクランプし、下限0・上限maxStepsを守る */
+    fun volumeStep(current: Int, delta: Int, maxSteps: Int, capPercent: Int): Int {
+        val ceiling = cap(maxSteps, capPercent)
+        return (current + delta).coerceIn(0, ceiling)
+    }
     /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
     fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
     /** ファイル選択で開いた曲は個別の権限、ライブラリの曲はメディア権限で判定 */

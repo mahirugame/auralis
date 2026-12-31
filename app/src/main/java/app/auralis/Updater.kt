@@ -26,7 +26,7 @@ object Updater {
     }.inputStream
 
     fun check(ctx: Context, beta: Boolean): Found? {
-        val releases = JSONArray(open(Release.API).bufferedReader().use { it.readText() })
+        val releases = fetchReleases()
         val installed = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: ""
         var best: Found? = null
         for (i in 0 until releases.length()) {
@@ -45,6 +45,32 @@ object Updater {
         }
         return best
     }
+
+    /** GitHub Releases一覧（プレリリース含む。draftは除く）。更新チェックと更新内容表示で共用する */
+    fun fetchReleases(): JSONArray {
+        val all = JSONArray(open(Release.API).bufferedReader().use { it.readText() })
+        val kept = JSONArray()
+        for (i in 0 until all.length()) {
+            val r = all.getJSONObject(i)
+            if (!r.optBoolean("draft")) kept.put(r)
+        }
+        return kept
+    }
+
+    /**
+     * インストール中の版に対応するRelease本文を取得する。未認証APIの前提。
+     * オフライン・APIエラー・該当タグなし・本文なしのときは null を返す
+     * （呼び出し側は予備文面にフォールバックし、例外で起動を止めない）。
+     */
+    fun installedReleaseBody(ctx: Context): String? = runCatching {
+        val version = ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: return@runCatching null
+        val releases = fetchReleases()
+        val pairs = (0 until releases.length()).map { i ->
+            val r = releases.getJSONObject(i)
+            r.optString("tag_name") to r.optString("body").ifBlank { null }
+        }
+        Logic.releaseBodyFor(version, pairs)
+    }.getOrNull()
 
     /** ハッシュ、applicationId、versionCode、署名がすべて合うAPKだけを返す */
     fun download(ctx: Context, found: Found): File {

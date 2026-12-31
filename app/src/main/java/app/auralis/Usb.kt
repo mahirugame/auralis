@@ -102,7 +102,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
             close()
             if (dsd != 0) {
                 val key = DsdPack.key(dsd, rate * if (dsd == 1) 32 else 16)
-                prefs.edit().putString("dsdBlock", (prefs.getString("dsdBlock", "")!! + "," + key))
+                prefs.edit().putString("dsdBlock", (prefs.getString("dsdBlock", "").orEmpty() + "," + key))
                     .putBoolean("dsdRetry", true).putString("usbState", "DSD出力非対応。PCM変換で再試行").apply()
                 throw AudioSink.ConfigurationException("DSD出力できません", inputFormat)
             }
@@ -114,7 +114,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         if (startUs == Long.MIN_VALUE) startUs = presentationTimeUs - Usb.played() * 1_000_000 / rate
         if (dsd == 0 && prefs.getInt("usbDb", -30) <= -60) { Usb.flush(); return false } // 音量最小は出力停止
         // 安全のため初期値は-30dB。0dBでビット一致
-        val gain = if (dsd != 0) 1f else volume * Math.pow(10.0, prefs.getInt("usbDb", -30) / 20.0).toFloat()
+        val gain = if (dsd != 0) 1f else volume * Logic.dbToGain(prefs.getInt("usbDb", -30))
         val n = Usb.write(buffer, buffer.position(), buffer.remaining(), width, enc == C.ENCODING_PCM_FLOAT, gain.coerceIn(0f, 1f))
         if (n < 0) { prefs.edit().putBoolean("usbLost", true).apply(); throw IllegalStateException("USB closed ($n)") }
         buffer.position(buffer.position() + n)
@@ -124,7 +124,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         else if (startUs == Long.MIN_VALUE) AudioSink.CURRENT_POSITION_NOT_SET else startUs + Usb.played() * 1_000_000 / rate
     override fun play() { playing = true; super.play(); if (direct) Usb.pause(false) }
     override fun pause() { playing = false; super.pause(); if (direct) Usb.pause(true) }
-    override fun setVolume(v: Float) { volume = v; super.setVolume(v) }
+    override fun setVolume(v: Float) { volume = if (v.isNaN()) 0f else v.coerceIn(0f, 1f); super.setVolume(volume) }
     override fun playToEndOfStream() { if (direct) ending = true else super.playToEndOfStream() }
     override fun isEnded() = if (direct) ending && !Usb.pending() else super.isEnded()
     override fun hasPendingData() = if (direct) Usb.pending() else super.hasPendingData()

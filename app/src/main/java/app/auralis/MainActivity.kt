@@ -132,6 +132,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        // 本体の音量ボタンはSTREAM_MUSICを調整する（設定画面の上限%でクランプはサービス側）
+        volumeControlStream = android.media.AudioManager.STREAM_MUSIC
         if (b == null) open(intent)
         setContent { val p = getSharedPreferences("state", MODE_PRIVATE)
             var mode by remember { mutableIntStateOf(p.getInt("themeMode", if (p.getBoolean("light", false)) 1 else 0)) }
@@ -145,6 +147,29 @@ class MainActivity : ComponentActivity() {
                 FirstRunNotice()
                 UpdateNotice()
             } } }
+    }
+
+    /**
+     * ハードウェア音量キー対応。direct ON時はSTREAM_MUSICがlibusb出力に効かないため、
+     * 同時に usbDb（USB PCM音量）も1段ずつ追随させる。どちらも上限でクランプする。
+     */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+            (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            val delta = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
+            val am = getSystemService(android.media.AudioManager::class.java)
+            val prefs = getSharedPreferences("state", MODE_PRIVATE)
+            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            val next = Logic.volumeStep(cur, delta, max, prefs.getInt("cap", 100))
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, next, 0)
+            if (prefs.getBoolean("usb", false)) {
+                val db = (prefs.getInt("usbDb", -30) + delta * 3).coerceIn(-60, 0)
+                prefs.edit().putInt("usbDb", db).apply()
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun attachBaseContext(base: android.content.Context) {

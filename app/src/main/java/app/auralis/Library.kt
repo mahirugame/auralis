@@ -32,7 +32,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
     var tab by vm::tab
     var menu by remember { mutableStateOf<Song?>(null) }
     var version by remember { mutableIntStateOf(0) }
-    fun ids(k: String) = p.getString(k, "")!!.split(",").filter { it.isNotEmpty() }
+    fun ids(k: String) = p.getString(k, "").orEmpty().split(",").filter { it.isNotEmpty() }
     fun put(k: String, v: List<String>) { p.edit().putString(k, v.joinToString(",")).apply(); version++ }
     val byId = vm.songs.associateBy { it.id }
     fun pick(k: String) = ids(k).mapNotNull { byId[it] }
@@ -340,7 +340,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
                 }.onFailure { AdminDiag.log(ctx, "失敗 ${it.stackTraceToString().take(600)}") } }, IconSettings, if (active) "デバイス管理者を解除" else "デバイス管理者を有効化")
             IconLabelButton({ val r = AdminDiag.report(ctx); AdminDiag.log(ctx, "診断\n$r"); note = r }, IconSearch, "端末管理者の登録診断")
             if (note.length > 80) LongText("端末管理者の診断", note) else if (note.isNotEmpty()) Text(note, color = if (note.contains("失敗") || note.contains("例外")) StatusColors.error else StatusColors.info)
-            LongText("端末管理者ログ", p.getString("adminLog", "")!!)
+            LongText("端末管理者ログ", p.getString("adminLog", "").orEmpty())
             }
             Group("出力情報・ログ") {
             n.toString() // 切替で描き直す
@@ -360,7 +360,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Text("接続中の出力機器: " + out.joinToString { "${it.productName}(type ${it.type})" })
             Text("直近の読込: ${p.getString("mode", "-")}\nソース: ${p.getString("src", "-")}\n方式: Media3 / Android標準出力")
             IconLabelButton({ n++ }, IconRefresh, "表示を更新")
-            LongText("診断ログ", p.getString("log", "")!!)
+            LongText("診断ログ", p.getString("log", "").orEmpty())
             }
         }
     }

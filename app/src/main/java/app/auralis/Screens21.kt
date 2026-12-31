@@ -16,7 +16,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFmpegKitConfig
 import kotlinx.coroutines.*
 
 /** 縦スライダー型のグラフィックEQ。保存先は従来と同じ eqOn / eq0.. */
@@ -80,7 +79,13 @@ fun AuthenticityCheck(vm: MainViewModel, id: String) {
                     val out = java.io.File(ctx.cacheDir, "check.raw")
                     var samples = IntArray(0)
                     for (skip in listOf("30", "0")) {
-                        val input = if (uri.scheme == "content") FFmpegKitConfig.getSafParameterForRead(ctx, uri) else uri.path!!
+                        // content:// はキャッシュへコピーしてパスで渡す（FFmpegKitConfig初期化に依存しない）
+                        val input = if (uri.scheme == "content") {
+                            val tmpIn = java.io.File(ctx.cacheDir, "check_in_${System.nanoTime()}.bin")
+                            ctx.contentResolver.openInputStream(uri)?.use { i -> tmpIn.outputStream().use { o -> i.copyTo(o) } }
+                                ?: throw java.io.IOException("入力を開けません")
+                            tmpIn.path
+                        } else uri.path ?: throw java.io.IOException("入力パスがありません")
                         FFmpegKit.executeWithArguments(arrayOf("-y", "-ss", skip, "-t", "10", "-i", input, "-map", "0:a:0", "-ac", "1", "-f", "s32le", out.path))
                         val bytes = if (out.exists()) out.readBytes() else ByteArray(0)
                         out.delete()
@@ -89,7 +94,7 @@ fun AuthenticityCheck(vm: MainViewModel, id: String) {
                         if (samples.size >= 4096) break
                     }
                     Authenticity.verdict(info.rate, info.bits, Authenticity.usedBits(samples), Authenticity.cutoff(samples, info.rate))
-                }.getOrElse { "解析できません: ${it.message}" }
+                }.getOrElse { "解析できません: ${it.message}" + (it.cause?.let { c -> "（原因: ${c.message ?: c.javaClass.simpleName}）" } ?: "") }
             }
         }
     }) { Icon(IconCheck, if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認", Modifier.size(24.dp)); Text(if (info.hiRes) "ハイレゾが本物か確認" else "ロスレスが本物か確認", Modifier.padding(start = 8.dp)) }

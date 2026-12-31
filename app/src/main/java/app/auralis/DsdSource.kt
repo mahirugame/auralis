@@ -8,7 +8,6 @@ import androidx.media3.common.C
 import androidx.media3.datasource.*
 import androidx.media3.common.PlaybackException
 import com.arthenica.ffmpegkit.FFmpegKit
-import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.ReturnCode
 import java.io.FileInputStream
 import java.nio.ByteBuffer
@@ -53,7 +52,7 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
         val dst = magic == "FRM8" && DsdHeader.parse(file!!.channel.size()) { at, n -> read(at, n).let { it.array().copyOf(it.limit()) } }.dst
         val alac = file != null && runCatching { String(read(4, 4).array()) == "ftyp" && listOf(0L, maxOf(0L, file!!.channel.size() - 262144)).any {
             val b = read(it, 262144); String(b.array(), 0, b.limit(), Charsets.ISO_8859_1).contains("alac") } }.getOrDefault(false)
-        val ffmpeg = spec.uri.toString() in ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getStringSet("ffmpegRetry", emptySet())!! ||
+        val ffmpeg = spec.uri.toString() in ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getStringSet("ffmpegRetry", emptySet()).orEmpty() ||
             dst || alac || magic == "MAC " || magic == "wvpk" || magic == "FORM"
         passthrough = ffmpeg || (magic != "DSD " && magic != "FRM8")
         val mode = when { dst -> "DST→PCM変換（ネイティブDSDではない）"; ffmpeg -> "FFmpegでPCMに変換"
@@ -111,7 +110,14 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
             ctx.cacheDir.listFiles { f -> f.name.startsWith("pcm32_tmp_") && System.currentTimeMillis() - f.lastModified() > 3_600_000 }
                 ?.forEach { it.delete() } // 中断で残ったもの
             val tmp = java.io.File(ctx.cacheDir, "pcm32_tmp_${System.nanoTime()}.wav")
-            val input = if (src.scheme == "content") FFmpegKitConfig.getSafParameterForRead(ctx, src) else src.path!!
+            // content:// はFFmpegKitのSAF変換に頼らず、キャッシュへコピーしてパスで渡す
+            // （クラス初期化で失敗する端末でも変換できるようにするため）
+            val input = if (src.scheme == "content") {
+                val tmpIn = java.io.File(ctx.cacheDir, "pcm32_in_${System.nanoTime()}.bin")
+                ctx.contentResolver.openInputStream(src)?.use { i -> tmpIn.outputStream().use { o -> i.copyTo(o) } }
+                    ?: throw java.io.IOException("入力を開けません")
+                tmpIn.path
+            } else src.path ?: throw java.io.IOException("入力パスがありません")
             val args = mutableListOf("-y", "-i", input, "-vn", "-c:a", "pcm32_s32le")
             if (dst) args += listOf("-ar", "176400")
             args += tmp.path
