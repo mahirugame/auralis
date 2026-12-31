@@ -157,6 +157,7 @@ class MainActivity : ComponentActivity() {
      * ハードウェア音量キー対応。direct ON時はSTREAM_MUSICがlibusb出力に効かないため、
      * 同時に usbDb（USB PCM音量）も1段ずつ追随させる。どちらも上限でクランプする。
      */
+    @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (event.action == android.view.KeyEvent.ACTION_DOWN &&
             (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
