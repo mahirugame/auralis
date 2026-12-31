@@ -21,7 +21,7 @@ import kotlinx.coroutines.*
 
 data class Crumb(val tree: Uri, val doc: String, val name: String)
 private data class Node(val id: String, val name: String, val dir: Boolean, val size: Long, val date: Long, val audio: Boolean)
-private val extensions = "mp3 flac wav aif aiff m4a aac ogg opus webm mp4 ape wv dsf dff mid midi tta wma".split(" ").toSet()
+private val extensions = Logic.audioExtensions
 
 private fun children(ctx: Context, tree: Uri, doc: String): List<Node> {
     val columns = arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME, Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED)

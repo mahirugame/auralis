@@ -22,6 +22,23 @@ object Logic {
         if (ids.isEmpty()) return null
         return ResumeState(ids, index.coerceIn(ids.indices), positionMs.coerceAtLeast(0))
     }
+    /** ブラウザ経由で再生できる音声ファイルの拡張子。Browser.kt の extensions と同じ一覧 */
+    val audioExtensions = setOf("mp3", "flac", "wav", "aif", "aiff", "m4a", "aac", "ogg", "opus", "webm", "mp4", "ape", "wv", "dsf", "dff", "mid", "midi", "tta", "wma")
+    /** 拡張子から音声ファイルかどうか判定する。拡張子が取れない場合は false */
+    fun isAudioExtension(ext: String?) = ext.orEmpty().lowercase() in audioExtensions
+    /** MIMEタイプから音声ファイルかどうか判定する。application/ogg と video/mp4・webm は音声も含むため許す */
+    fun isAudioMime(mime: String?): Boolean {
+        val m = mime.orEmpty().substringBefore(';').trim().lowercase()
+        return m.startsWith("audio/") || m == "application/ogg" || m == "video/mp4" || m == "video/webm"
+    }
+    /** 再生エラーになった曲をキューから外す。現在位置より前ならインデックスを1つ戻す */
+    fun withoutFailed(queue: List<String>, index: Int, failedIndex: Int): ResumeState? {
+        if (failedIndex !in queue.indices) return resumeState(queue.joinToString(","), index, 0)
+        val ids = queue.filterIndexed { i, _ -> i != failedIndex }
+        if (ids.isEmpty()) return null
+        val nextIndex = if (failedIndex < index) index - 1 else index.coerceIn(ids.indices)
+        return ResumeState(ids, nextIndex, 0)
+    }
     /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
     fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
     /** ファイル選択で開いた曲は個別の権限、ライブラリの曲はメディア権限で判定 */

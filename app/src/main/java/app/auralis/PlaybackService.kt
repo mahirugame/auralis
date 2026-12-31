@@ -228,8 +228,18 @@ class PlaybackService : MediaSessionService() {
         })
         val ids = prefs.getString("queue", "")!!.split(",").filter { it.isNotEmpty() }
         if (ids.isNotEmpty()) {
-            player.setMediaItems(ids.map { named(it) }, prefs.getInt("index", 0).coerceIn(ids.indices), prefs.getLong("pos", 0))
-            player.prepare()
+            // 壊れた曲がキューに残っていると起動のたびに同じ場所で落ちるため、復元前に弾く
+            val valid = AudioFiles.playableIds(this, ids)
+            if (valid.size != ids.size) {
+                val kept = Logic.resumeState(valid.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+            }
+            val restored = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+            if (restored != null) {
+                player.setMediaItems(restored.ids.map { named(it) }, restored.index, restored.positionMs)
+                player.prepare()
+            }
         }
         player.addListener(object : Player.Listener {
             override fun onEvents(p: Player, e: Player.Events) {
@@ -278,7 +288,26 @@ class PlaybackService : MediaSessionService() {
                     val i = player.currentMediaItemIndex
                     player.stop(); player.seekTo(i, 0); player.prepare(); return
                 }
-                if (++fails <= 3 && player.hasNextMediaItem()) { player.seekToNextMediaItem(); player.prepare() }
+                if (++fails <= 3) {
+                    // 壊れた曲をキューと保存状態から外してから次へ進む。外さないと再起動で同じ曲から落ちる
+                    val ids = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
+                    val kept = Logic.withoutFailed(ids, player.currentMediaItemIndex, player.currentMediaItemIndex)
+                    player.stop()
+                    if (kept == null) {
+                        player.clearMediaItems()
+                        prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                        log("再生できない曲をキューから除去（キューが空になりました）")
+                        return
+                    }
+                    player.setMediaItems(kept.ids.map { named(it) }, kept.index, 0)
+                    prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
+                    log("再生できない曲をキューから除去して次へ")
+                    player.prepare()
+                    if (player.playWhenReady) player.play()
+                } else {
+                    player.pause()
+                    log("連続で再生エラーが続いたため停止しました")
+                }
             }
         })
         player.repeatMode = prefs.getInt("repeat", Player.REPEAT_MODE_OFF)
@@ -318,6 +347,14 @@ class PlaybackService : MediaSessionService() {
                 }
             override fun onPlaybackResumption(s: MediaSession, c: MediaSession.ControllerInfo):
                     com.google.common.util.concurrent.ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+                // 壊れた曲が残っているキューを再開すると同じ場所で落ちるため、先に弾く
+                val savedIds = prefs.getString("queue", "")!!.split(",").map(String::trim).filter(String::isNotEmpty)
+                val validIds = AudioFiles.playableIds(this@PlaybackService, savedIds)
+                if (validIds.size != savedIds.size) {
+                    val kept = Logic.resumeState(validIds.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
+                    if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                    else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                }
                 val resume = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
                     ?: return Futures.immediateFailedFuture(IllegalStateException("再開できるキューがない"))
                 val current = resume.ids[resume.index]
@@ -404,7 +441,8 @@ class PlaybackService : MediaSessionService() {
     /** 起動直後にイヤホンのPLAYを受けられるようにする(再生はしない) */
     private fun prepareExternal() {
         if (player.mediaItemCount == 0) {
-            var ids = prefs.getString("history", "")!!.split(",").filter { it.isNotEmpty() }
+            // 履歴に壊れた曲が残っていると起動直後に落ちるため、検証してから使う
+            var ids = AudioFiles.playableIds(this, prefs.getString("history", "")!!.split(",").map(String::trim).filter(String::isNotEmpty))
             if (ids.isEmpty()) ids = runCatching {
                 contentResolver.query(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, arrayOf("_id"), "is_music != 0", null, "title")
                     ?.use { c -> buildList { while (c.moveToNext()) add(c.getString(0)) } }.orEmpty()

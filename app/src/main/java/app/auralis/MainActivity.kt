@@ -70,6 +70,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var playingTitle by mutableStateOf<String?>(null)
     private var pending: android.net.Uri? = null
     fun openExternal(uri: android.net.Uri) {
+        if (!AudioFiles.isAudioUri(getApplication(), uri)) {
+            toast(getApplication(), "音声ファイルではないため再生できません")
+            return
+        }
         if (player == null) { pending = uri; return }
         play(listOf(Song(uri.toString(), uri.lastPathSegment ?: "外部ファイル", "")), 0); showPlayer = true
     }

@@ -23,6 +23,33 @@ class LogicTest {
         assertEquals("android.permission.READ_EXTERNAL_STORAGE", Logic.audioReadPermissionName(32))
         assertEquals("android.permission.READ_MEDIA_AUDIO", Logic.audioReadPermissionName(33))
     }
+    @Test fun audioExtensionGate() {
+        assertEquals(true, Logic.isAudioExtension("mp3"))
+        assertEquals(true, Logic.isAudioExtension("FLAC"))
+        assertEquals(true, Logic.isAudioExtension("dsf"))
+        assertEquals(false, Logic.isAudioExtension("jpg"))
+        assertEquals(false, Logic.isAudioExtension("zip"))
+        assertEquals(false, Logic.isAudioExtension(""))
+        assertEquals(false, Logic.isAudioExtension(null))
+    }
+    @Test fun audioMimeGate() {
+        assertEquals(true, Logic.isAudioMime("audio/mpeg"))
+        assertEquals(true, Logic.isAudioMime("application/ogg"))
+        assertEquals(true, Logic.isAudioMime("video/mp4"))
+        assertEquals(true, Logic.isAudioMime("audio/flac; charset=binary"))
+        assertEquals(false, Logic.isAudioMime("image/png"))
+        assertEquals(false, Logic.isAudioMime("text/plain"))
+        assertEquals(false, Logic.isAudioMime("application/zip"))
+        assertEquals(false, Logic.isAudioMime(null))
+        assertEquals(false, Logic.isAudioMime(""))
+    }
+    @Test fun failedItemLeavesQueueOnce() {
+        assertEquals(null, Logic.withoutFailed(listOf("bad"), 0, 0))
+        assertEquals(Logic.ResumeState(listOf("a", "c"), 1, 0), Logic.withoutFailed(listOf("a", "bad", "c"), 1, 1))
+        assertEquals(Logic.ResumeState(listOf("bad", "c"), 0, 0), Logic.withoutFailed(listOf("a", "bad", "c"), 1, 0))
+        assertEquals(Logic.ResumeState(listOf("a", "bad"), 1, 0), Logic.withoutFailed(listOf("a", "bad", "c"), 1, 2))
+        assertEquals(Logic.ResumeState(listOf("a", "b"), 1, 0), Logic.withoutFailed(listOf("a", "b"), 1, 9))
+    }
     @Test fun capNeverExceedsMax() { assertEquals(7, Logic.cap(15, 50)); assertEquals(15, Logic.cap(15, 200)) }
     @Test fun dimOnlyWhenSet() {
         assertEquals(1f, Logic.dim(0, 999_999), 0f); assertEquals(1f, Logic.dim(1, 60_000), 0f); assertEquals(0.5f, Logic.dim(1, 180_000), 0f)

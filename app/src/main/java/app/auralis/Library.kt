@@ -273,8 +273,12 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             n.toString() // 切替で描き直す
             val open = androidx.activity.compose.rememberLauncherForActivityResult(
                 androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-                uris.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
-                if (uris.isNotEmpty()) vm.play(uris.map { Song(it.toString(), "", "") }, 0)
+                val audio = uris.filter { AudioFiles.isAudioUri(ctx, it) }
+                val rejected = uris.size - audio.size
+                audio.forEach { runCatching { ctx.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+                if (audio.isNotEmpty()) vm.play(audio.map { Song(it.toString(), "", "") }, 0)
+                if (rejected > 0) toast(ctx, "音声ファイルではない $rejected 件を再生しませんでした")
+                else if (uris.isNotEmpty()) toast(ctx, "音声ファイルを開きました")
             }
             IconLabelButton({ open.launch(arrayOf("*/*")) }, IconFile, "ファイルを開く")
             val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
