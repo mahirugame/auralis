@@ -4,21 +4,38 @@
 #include <pthread.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdatomic.h>
 #include <sys/resource.h>
 #define RING (1<<23)
+#define RING_MASK (RING - 1)
+#define WRITE_CHUNK 256
 #define NX 4
 #define NP 64
 static libusb_context *ctx; static libusb_device_handle *h;
 static struct libusb_transfer *xf[NX], *fbx;
-static unsigned char ring[RING], buf[NX][NP*3072], fbb[64];
+static unsigned char *ring, *buf[NX], fbb[64];
 static size_t rd, wr; static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t ctrl_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th; static _Atomic int run, paused, active; static long long played;
 static int acn = -1, ifn, frame, rate, pps, maxp, sub, ch, raw; static double fpp, acc;
-static int devres, mono2; static uint32_t seed = 1;
+static int devres; static _Atomic int mono2; static uint32_t seed = 1;
 static int lens[NX], threaded, dop, phase; static _Atomic int errors;
 static _Atomic int broken; static size_t verified; static int prevs[2], jumps[2], seen;
+static void free_buffers(void) {
+    free(ring); ring = NULL;
+    for (int i = 0; i < NX; i++) { free(buf[i]); buf[i] = NULL; }
+}
+static int alloc_buffers(void) {
+    free_buffers();
+    ring = calloc(1, RING);
+    if (!ring) return 0;
+    for (int i = 0; i < NX; i++) {
+        buf[i] = calloc(1, NP * 3072);
+        if (!buf[i]) { free_buffers(); return 0; }
+    }
+    return 1;
+}
 /* 形式の取り違えはノイズになる。振幅が半分を超えて急変する割合が高ければ異常(1)、合格(2) */
 static int guard(int32_t v) {
     int c = mono2 ? 0 : seen & 1;
@@ -31,10 +48,17 @@ static int guard(int32_t v) {
 }
 /* n フレーム分を作る。不足分は無音。DoPは無音も含めてマーカーをここで付け直す */
 static size_t fill(unsigned char *d, size_t n) {
-    size_t have = broken ? 0 : (verified - rd) / frame, take = paused ? 0 : have < n ? have : n;
-    for (size_t k = 0; k < take * frame; k++) d[k] = ring[(rd + k) % RING];
-    rd += take * frame;
-    memset(d + take * frame, raw ? 0x69 : 0, (n - take) * frame);
+    size_t have = (!ring || broken) ? 0 : (verified - rd) / frame, take = paused ? 0 : have < n ? have : n;
+    size_t bytes = take * frame;
+    if (bytes > 0) {
+        size_t pos = rd & RING_MASK;
+        size_t first = RING - pos;
+        if (first > bytes) first = bytes;
+        memcpy(d, ring + pos, first);
+        if (bytes > first) memcpy(d + first, ring, bytes - first);
+        rd += bytes;
+    }
+    memset(d + bytes, raw ? 0x69 : 0, (n - take) * frame);
     for (size_t f = 0; dop && f < n; f++) {
         for (int c = 0; c < ch; c++) {
             unsigned char *u = d + f * frame + c * sub;
@@ -51,8 +75,8 @@ static void LIBUSB_CALL done(struct libusb_transfer *t) {
     if (t->status == LIBUSB_TRANSFER_NO_DEVICE) broken = 1;
     else if (t->status == LIBUSB_TRANSFER_ERROR || t->status == LIBUSB_TRANSFER_STALL) { if (++errors > 64) broken = 1; }
     else errors = 0;
-    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); return; }
     pthread_mutex_lock(&mx);
+    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); pthread_mutex_unlock(&mx); return; }
     played += lens[i]; lens[i] = 0;
     for (int p = 0; p < NP; p++) {
         acc += fpp; int n = (int)acc; acc -= n;
@@ -60,12 +84,13 @@ static void LIBUSB_CALL done(struct libusb_transfer *t) {
         lens[i] += fill(t->buffer + total, n);
         t->iso_packet_desc[p].length = n * frame; total += n * frame;
     }
-    pthread_mutex_unlock(&mx);
     t->length = total;
     if (libusb_submit_transfer(t)) { atomic_fetch_sub(&active, 1); broken = 1; }
+    pthread_mutex_unlock(&mx);
 }
 static void LIBUSB_CALL feedback(struct libusb_transfer *t) {
-    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); return; }
+    pthread_mutex_lock(&mx);
+    if (!run || t->status == LIBUSB_TRANSFER_NO_DEVICE) { atomic_fetch_sub(&active, 1); pthread_mutex_unlock(&mx); return; }
     struct libusb_iso_packet_descriptor *d = &t->iso_packet_desc[0];
     if (t->status == LIBUSB_TRANSFER_COMPLETED && d->status == LIBUSB_TRANSFER_COMPLETED && d->actual_length >= 3) {
         uint32_t v = fbb[0] | fbb[1] << 8 | fbb[2] << 16;
@@ -76,6 +101,7 @@ static void LIBUSB_CALL feedback(struct libusb_transfer *t) {
         if (f > nominal * 0.9 && f < nominal * 1.1) fpp = f;
     }
     if (libusb_submit_transfer(t)) atomic_fetch_sub(&active, 1);
+    pthread_mutex_unlock(&mx);
 }
 static void *loop(void *a) {
     struct timeval tv = {0, 100000};
@@ -83,12 +109,18 @@ static void *loop(void *a) {
     while (run || active > 0) libusb_handle_events_timeout(ctx, &tv);
     return a;
 }
-static void stop(void) {
-    pthread_mutex_lock(&ctrl_mx);
-    if (!h) { pthread_mutex_unlock(&ctrl_mx); return; }
+static void stop_locked(void) {
+    if (!h) {
+        pthread_mutex_lock(&mx);
+        free_buffers();
+        pthread_mutex_unlock(&mx);
+        return;
+    }
+    pthread_mutex_lock(&mx);
     run = 0;
     for (int i = 0; i < NX; i++) if (xf[i]) libusb_cancel_transfer(xf[i]);
     if (fbx) libusb_cancel_transfer(fbx);
+    pthread_mutex_unlock(&mx);
     if (threaded) pthread_join(th, NULL); else loop(NULL);
     threaded = 0;
     for (int i = 0; i < NX; i++) { libusb_free_transfer(xf[i]); xf[i] = NULL; }
@@ -98,6 +130,14 @@ static void stop(void) {
     if (acn >= 0) libusb_release_interface(h, acn);
     acn = -1;
     libusb_close(h); h = NULL; libusb_exit(ctx); ctx = NULL;
+    pthread_mutex_lock(&mx);
+    free_buffers();
+    rd = wr = 0; verified = 0; frame = sub = 0;
+    pthread_mutex_unlock(&mx);
+}
+static void stop(void) {
+    pthread_mutex_lock(&ctrl_mx);
+    stop_locked();
     pthread_mutex_unlock(&ctrl_mx);
 }
 static unsigned char units[256][24];
@@ -120,11 +160,12 @@ static int set_clock(int id, int ac, unsigned char *r, int depth) {
 }
 /* returns bytes per sample slot (2..4), or negative on failure */
 static void *loop(void *a);
-static int start(int fd, int hz, int channels, int bits, int mode) {
-    stop();
+static int start_ex(int fd, int hz, int channels, int bits, int mode, int is_mono2) {
+    pthread_mutex_lock(&ctrl_mx);
+    stop_locked();
     libusb_set_option(NULL, LIBUSB_OPTION_NO_DEVICE_DISCOVERY);
-    if (libusb_init(&ctx)) return -1;
-    if (libusb_wrap_sys_device(ctx, fd, &h)) { libusb_exit(ctx); ctx = NULL; h = NULL; return -2; }
+    if (libusb_init(&ctx)) { pthread_mutex_unlock(&ctrl_mx); return -1; }
+    if (libusb_wrap_sys_device(ctx, fd, &h)) { libusb_exit(ctx); ctx = NULL; h = NULL; pthread_mutex_unlock(&ctrl_mx); return -2; }
     int err = -3;
     struct libusb_config_descriptor *c;
     if (libusb_get_active_config_descriptor(libusb_get_device(h), &c)) goto fail0;
@@ -199,14 +240,21 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
     pps = (high ? 8000 : 1000) >> shift;
     rate = hz; ch = channels; sub = best; devres = bres > 0 && bres <= 8 * best ? bres : 8 * best; raw = mode == 1; dop = mode == 2; phase = 0; errors = 0; frame = sub * ch; fpp = (double)hz / pps; acc = 0;
     if (pps <= 0 || (hz + pps - 1) / pps * frame > maxp) { err = -9; goto fail1; }
+    pthread_mutex_lock(&mx);
+    if (!alloc_buffers()) { pthread_mutex_unlock(&mx); err = -4; goto fail1; }
+    mono2 = is_mono2;
     rd = wr = 0; verified = 0; seen = jumps[0] = jumps[1] = 0; played = 0; paused = 1; run = 1; active = 0; broken = 0;
+    pthread_mutex_unlock(&mx);
     for (int i = 0; i < NX && !broken; i++) {
         if (!(xf[i] = libusb_alloc_transfer(NP))) { broken = 1; break; }
         lens[i] = 0;
         libusb_fill_iso_transfer(xf[i], h, ep, buf[i], 0, NP, done, (void *)(intptr_t)i, 1000);
         int total = 0;
         for (int p = 0; p < NP; p++) { xf[i]->iso_packet_desc[p].length = (int)fpp * frame; total += (int)fpp * frame; }
-        fill(buf[i], total / frame); xf[i]->length = total;
+        pthread_mutex_lock(&mx);
+        fill(buf[i], total / frame);
+        pthread_mutex_unlock(&mx);
+        xf[i]->length = total;
         if (libusb_submit_transfer(xf[i])) broken = 1; else atomic_fetch_add(&active, 1);
     }
     if (fbep && !broken) {
@@ -218,17 +266,22 @@ static int start(int fd, int hz, int channels, int bits, int mode) {
         }
     }
     if (!broken && !pthread_create(&th, NULL, loop, NULL)) threaded = 1;
-    if (broken || !threaded) { stop(); return -4; }
+    if (broken || !threaded) { stop_locked(); pthread_mutex_unlock(&ctrl_mx); return -4; }
+    pthread_mutex_unlock(&ctrl_mx);
     return sub;
 fail1: libusb_release_interface(h, ifn);
 fail0: if (acn >= 0) libusb_release_interface(h, acn);
-    acn = -1; libusb_close(h); h = NULL; libusb_exit(ctx); ctx = NULL; return err;
+    acn = -1; libusb_close(h); h = NULL; libusb_exit(ctx); ctx = NULL;
+    pthread_mutex_lock(&mx); free_buffers(); rd = wr = 0; verified = 0; frame = sub = 0; pthread_mutex_unlock(&mx);
+    pthread_mutex_unlock(&ctrl_mx); return err;
+}
+static int start(int fd, int hz, int channels, int bits, int mode) {
+    return start_ex(fd, hz, channels, bits, mode, 0);
 }
 #define J(r, n) JNIEXPORT r JNICALL Java_app_auralis_Usb_##n
 J(jint, open)(JNIEnv *e, jobject o, jint fd, jint hz, jint c, jint bits, jint mode) {
-    mono2 = 0;
-    int r = start(fd, hz, c, bits, mode);
-    if (r == -3 && c == 1 && mode == 0) { r = start(fd, hz, 2, bits, mode); mono2 = r > 0; }
+    int r = start_ex(fd, hz, c, bits, mode, 0);
+    if (r == -3 && c == 1 && mode == 0) r = start_ex(fd, hz, 2, bits, mode, 1);
     return r;
 }
 J(void, close)(JNIEnv *e, jobject o) { stop(); }
@@ -252,44 +305,63 @@ J(jboolean, pending)(JNIEnv *e, jobject o) {
 }
 /* in: 1サンプルのバイト数。gainは下げるだけ(1でそのまま)。DSD/DoPには掛けない。戻り値は消費バイト数 */
 J(jint, write)(JNIEnv *e, jobject o, jobject bb, jint off, jint len, jint in, jboolean isFloat, jfloat gain) {
-    if (!h || broken) return -1;
     const unsigned char *base = (*e)->GetDirectBufferAddress(e, bb);
     if (!base || off < 0 || len < 0 || (jlong)off + len > (*e)->GetDirectBufferCapacity(e, bb) || in < 2 || in > 4) return -2;
     const unsigned char *s = base + off;
-    int used = 0;
-    pthread_mutex_lock(&mx);
-    if (frame <= 0 || sub <= 0) { pthread_mutex_unlock(&mx); return -1; }
-    while (!broken && used + in <= len && RING - (wr - rd) >= (size_t)(sub * (mono2 + 1)) && wr - rd < (size_t)(rate / 2) * frame) {
-        int32_t v = 0;
-        if (isFloat) {
-            float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; break; }
-            double scaled = (double)f * 2147483648.0;
-            v = scaled >= (double)INT32_MAX ? INT32_MAX : scaled <= (double)INT32_MIN ? INT32_MIN : (int32_t)scaled;
-        }
-        /* 入力幅に合わせて左寄せする。16bit入力を24/32bit枠へ送るときの振幅不一致（ノイズの主因候補）を防ぐ */
-        else for (int k = 0; k < in; k++) v |= (uint32_t)s[used + k] << (8 * (4 - in + k));
-        /* 追加の左寄せは不要(上のループで既に32bit枠へ左寄せ済み)。二重シフトは符号付きUBSanエラーと24/32bit枠での無音化を招くため除去 */
-        int g = raw || dop ? 2 : guard(v);
-        if (g == 1) { broken = 1; break; }
-        if (gain >= 0 && gain < 1 && !raw && !dop) v = (int32_t)(v * (double)gain);
-        /* 桁が失われる場合だけTPDFディザ。そうでなければ値をそのまま送る */
-        /* gain=1で桁落ちも無い場合はディザしない（二重ディザによる低レベルノイズを避ける） */
-        if (!raw && !dop && devres > 0 && devres < 32 && ((gain >= 0 && gain < 1) || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
-            int64_t lsb = (int64_t)1 << (32 - devres), q = v;
-            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; int64_t a = seed % lsb;
-            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; q += a - (int64_t)(seed % lsb) + lsb / 2;
-            if (q > INT32_MAX) q = INT32_MAX;
-            if (q < INT32_MIN) q = INT32_MIN;
-            v = (int32_t)((uint32_t)q & ~(uint32_t)(lsb - 1));
-        }
-        for (int n = 0; n <= mono2; n++) {
-            for (int k = 0; k < sub; k++) ring[(wr + k) % RING] = (uint32_t)v >> (8 * (4 - sub + k));
-            wr += sub;
-        }
-        if (g == 2) verified = wr;
-        used += in;
+    int used = 0, tripped = 0;
+    if (used + in > len) {
+        pthread_mutex_lock(&ctrl_mx);
+        pthread_mutex_lock(&mx);
+        int ok = h && ring && !broken && frame > 0 && sub > 0;
+        pthread_mutex_unlock(&mx);
+        pthread_mutex_unlock(&ctrl_mx);
+        return ok ? 0 : -1;
     }
-    pthread_mutex_unlock(&mx);
-    if (broken) return -3;
+    while (used + in <= len) {
+        int chunk = 0;
+        pthread_mutex_lock(&ctrl_mx);
+        pthread_mutex_lock(&mx);
+        if (!h || !ring || broken || frame <= 0 || sub <= 0) {
+            pthread_mutex_unlock(&mx);
+            pthread_mutex_unlock(&ctrl_mx);
+            return -1;
+        }
+        while (!broken && chunk < WRITE_CHUNK && used + in <= len &&
+               RING - (wr - rd) >= (size_t)(sub * (mono2 + 1)) && wr - rd < (size_t)(rate / 2) * frame) {
+            int32_t v = 0;
+            if (isFloat) {
+                float f; memcpy(&f, s + used, 4); if (!(f == f)) f = 0; if (f > 4 || f < -4) { broken = 1; tripped = 1; break; }
+                double scaled = (double)f * 2147483648.0;
+                v = scaled >= (double)INT32_MAX ? INT32_MAX : scaled <= (double)INT32_MIN ? INT32_MIN : (int32_t)scaled;
+            }
+            /* 入力幅に合わせて左寄せする。16bit入力を24/32bit枠へ送るときの振幅不一致（ノイズの主因候補）を防ぐ */
+            else for (int k = 0; k < in; k++) v |= (uint32_t)s[used + k] << (8 * (4 - in + k));
+            /* 追加の左寄せは不要(上のループで既に32bit枠へ左寄せ済み)。二重シフトは符号付きUBSanエラーと24/32bit枠での無音化を招くため除去 */
+            int g = raw || dop ? 2 : guard(v);
+            if (g == 1) { broken = 1; tripped = 1; break; }
+            if (gain >= 0 && gain < 1 && !raw && !dop) v = (int32_t)(v * (double)gain);
+            /* 桁が失われる場合だけTPDFディザ。そうでなければ値をそのまま送る */
+            /* gain=1で桁落ちも無い場合はディザしない（二重ディザによる低レベルノイズを避ける） */
+            if (!raw && !dop && devres > 0 && devres < 32 && ((gain >= 0 && gain < 1) || ((uint32_t)v & (((uint32_t)1 << (32 - devres)) - 1)))) {
+                int64_t lsb = (int64_t)1 << (32 - devres), q = v;
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; int64_t a = seed % lsb;
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; q += a - (int64_t)(seed % lsb) + lsb / 2;
+                if (q > INT32_MAX) q = INT32_MAX;
+                if (q < INT32_MIN) q = INT32_MIN;
+                v = (int32_t)((uint32_t)q & ~(uint32_t)(lsb - 1));
+            }
+            for (int n = 0; n <= mono2; n++) {
+                for (int k = 0; k < sub; k++) ring[(wr + k) & RING_MASK] = (uint32_t)v >> (8 * (4 - sub + k));
+                wr += sub;
+            }
+            if (g == 2) verified = wr;
+            used += in;
+            chunk++;
+        }
+        pthread_mutex_unlock(&mx);
+        pthread_mutex_unlock(&ctrl_mx);
+        if (tripped || chunk == 0) break;
+    }
+    if (tripped) return -3;
     return used;
 }

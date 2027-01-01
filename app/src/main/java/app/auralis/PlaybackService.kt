@@ -16,6 +16,7 @@ class PlaybackService : MediaSessionService() {
         @Volatile var running = false
         /** 日付単位の自動確認が実行中かどうか（画面側と共有して二重確認を防ぐ） */
         val dailyCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val replayGainRegex = Regex("(?i)replaygain_track_gain[^-+0-9]*([-+]?[0-9.]+)")
     }
     private lateinit var player: ExoPlayer
     private lateinit var session: MediaSession
@@ -35,14 +36,33 @@ class PlaybackService : MediaSessionService() {
     private val changed = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
         if (k == "notifDetail") onUpdateNotification(session, player.isPlaying)
         if (k == "restored" && prefs.getBoolean("restored", false)) { player.pause(); later() }
-        if (k in setOf("direct", "usb", "float", "offload", "bigBuf", "dsdOut", "peqOn", "peqRev")) later()
+        if (k in setOf("direct", "usb", "float", "offload", "bigBuf", "dsdOut", "peqOn", "peqRev", "ignoreFocus")) later()
         else if (k != null && (k.startsWith("eq") || k == "rg")) dsp()
     }
 
+    private val logBuf = ArrayDeque<String>()
+    private var logLoaded = false
+    private val logFmt = java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.US)
+    private val flushLog = Runnable {
+        val text = synchronized(logBuf) { logBuf.joinToString("\n") }
+        prefs.edit().putString("log", text).apply()
+    }
     private fun log(m: String) {
-        val t = java.text.SimpleDateFormat("MM/dd HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        prefs.edit().putString("log", (listOf("$t $m play=${player.isPlaying} vol=${am.getStreamVolume(AudioManager.STREAM_MUSIC)} backend=${prefs.getString("backendNow", "-")} shizuku=${prefs.getString("shizuku", "-")}") +
-            prefs.getString("log", "").orEmpty().lines()).take(100).joinToString("\n")).apply()
+        val line = synchronized(logBuf) {
+            if (!logLoaded) {
+                logLoaded = true
+                prefs.getString("log", "").orEmpty().lines().filter { it.isNotEmpty() }.take(100).forEach { logBuf.addLast(it) }
+            }
+            val t = logFmt.format(java.util.Date())
+            val entry = "$t $m play=${player.isPlaying} vol=${am.getStreamVolume(AudioManager.STREAM_MUSIC)} backend=${prefs.getString("backendNow", "-")} shizuku=${prefs.getString("shizuku", "-")}"
+            logBuf.addFirst(entry)
+            while (logBuf.size > 100) logBuf.removeLast()
+            entry
+        }
+        if (line.isNotEmpty()) {
+            handler.removeCallbacks(flushLog)
+            handler.postDelayed(flushLog, 2000)
+        }
     }
     private fun renderers() = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
         override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): androidx.media3.exoplayer.audio.AudioSink = UsbSink(context,
@@ -51,8 +71,11 @@ class PlaybackService : MediaSessionService() {
                 .setAudioProcessors(if (Logic.bypassPeq(prefs.getBoolean("float", false), prefs.getBoolean("direct", false), prefs.getBoolean("usb", false))) arrayOf<androidx.media3.common.audio.AudioProcessor>()
                     else arrayOf<androidx.media3.common.audio.AudioProcessor>(ParametricEq(prefs)))
                 .setAudioTrackBufferSizeProvider(androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
-                    .setMinPcmBufferDurationUs(if (prefs.getBoolean("bigBuf", false)) 2_000_000 else 250_000)
-                    .setMaxPcmBufferDurationUs(if (prefs.getBoolean("bigBuf", false)) 2_000_000 else 750_000).build()).build())
+                    .apply {
+                        val (minUs, maxUs) = Logic.pcmBufferUs(prefs.getBoolean("bigBuf", false))
+                        setMinPcmBufferDurationUs(minUs)
+                        setMaxPcmBufferDurationUs(maxUs)
+                    }.build()).build())
     }.setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
     private fun profile(d: AudioDeviceInfo) {
         val (v, peq) = Logic.profile(prefs.getString("prof:${d.productName}:${d.type}", null) ?: return) ?: return
@@ -65,6 +88,8 @@ class PlaybackService : MediaSessionService() {
         }
         e.apply()
     }
+    private var lastSrcKey = ""
+    private var lastBitKey = ""
     private fun dsp() {
         val offload = Logic.offloadAllowed(prefs.getBoolean("offload", false),
             listOf("usb", "direct", "eqOn", "peqOn", "rg").any { prefs.getBoolean(it, false) })
@@ -83,13 +108,27 @@ class PlaybackService : MediaSessionService() {
         }.onFailure { log("EQ error $it") }
         val tags = player.currentTracks.groups.filter { it.isSelected }.map { it.getTrackFormat(0) }
             .firstOrNull { it.sampleMimeType?.startsWith("audio") == true }
-        val db = Regex("(?i)replaygain_track_gain[^-+0-9]*([-+]?[0-9.]+)").find(tags?.metadata.toString())?.groupValues?.get(1)?.toFloatOrNull()
+        val db = if (prefs.getBoolean("rg", false) && !prefs.getBoolean("direct", false) && tags?.metadata != null) {
+            replayGainRegex.find(tags.metadata.toString())?.groupValues?.get(1)?.toFloatOrNull()
+        } else null
         gain = if (prefs.getBoolean("rg", false) && !prefs.getBoolean("direct", false) && db != null) Math.pow(10.0, db / 20.0).toFloat().coerceIn(0f, 1f) else 1f
         player.volume = Logic.effectiveGain(1f, fade, gain)
-        if (tags != null && Build.VERSION.SDK_INT >= 34) runCatching { bitPerfect(tags.sampleRate, tags.channelCount) }.onFailure { log("USB $it") }
-        if (tags != null) prefs.edit().putInt("srcRate", tags.sampleRate).putInt("srcBits", when (tags.pcmEncoding) {
-            C.ENCODING_PCM_16BIT -> 16; C.ENCODING_PCM_24BIT -> 24; C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32; else -> 0 }).apply()
-        if (tags != null) prefs.edit().putString("src", "${tags.sampleMimeType} ${tags.sampleRate}Hz ${tags.channelCount}ch").apply()
+        if (tags != null) {
+            if (Build.VERSION.SDK_INT >= 34) {
+                val bitKey = "${prefs.getBoolean("bit", false)}|${tags.sampleRate}|${tags.channelCount}"
+                if (bitKey != lastBitKey) {
+                    lastBitKey = bitKey
+                    runCatching { bitPerfect(tags.sampleRate, tags.channelCount) }.onFailure { log("USB $it") }
+                }
+            }
+            val srcKey = "${tags.sampleMimeType}|${tags.sampleRate}|${tags.channelCount}|${tags.pcmEncoding}"
+            if (srcKey != lastSrcKey) {
+                lastSrcKey = srcKey
+                prefs.edit().putInt("srcRate", tags.sampleRate).putInt("srcBits", when (tags.pcmEncoding) {
+                    C.ENCODING_PCM_16BIT -> 16; C.ENCODING_PCM_24BIT -> 24; C.ENCODING_PCM_32BIT, C.ENCODING_PCM_FLOAT -> 32; else -> 0 })
+                    .putString("src", "${tags.sampleMimeType} ${tags.sampleRate}Hz ${tags.channelCount}ch").apply()
+            }
+        }
     }
 
     @androidx.annotation.RequiresApi(34)
@@ -130,8 +169,8 @@ class PlaybackService : MediaSessionService() {
     }
 
     private val devices = object : AudioDeviceCallback() {
-        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { if (enforceCap()) player.pause(); added.filter { it.isSink }.forEach { profile(it) }; log("接続 " + added.joinToString { it.productName }) }
-        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { log("切断 " + removed.joinToString { it.productName }) }
+        override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) { lastBitKey = ""; if (enforceCap()) player.pause(); added.filter { it.isSink }.forEach { profile(it) }; log("接続 " + added.joinToString { it.productName }) }
+        override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) { lastBitKey = ""; log("切断 " + removed.joinToString { it.productName }) }
     }
 
     private val tick = object : Runnable {
@@ -157,12 +196,30 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
+    @Volatile private var queueDirty = true
+    @Volatile private var lastSavedQueue = ""
+    @Volatile private var lastSavedIndex = -1
+    @Volatile private var lastSavedPos = -1L
+    private fun resetQueueCache() {
+        queueDirty = true; lastSavedQueue = ""; lastSavedIndex = -1; lastSavedPos = -1L
+    }
+    private fun syncQueueCache(ids: String, idx: Int, pos: Long) {
+        queueDirty = false; lastSavedQueue = ids; lastSavedIndex = idx; lastSavedPos = pos
+    }
     private fun save() {
         if (prefs.getBoolean("restored", false)) return
         if (player.mediaItemCount == 0) return
-        val ids = (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId }
-        prefs.edit().putString("queue", ids).putInt("index", player.currentMediaItemIndex)
-            .putLong("pos", player.currentPosition).apply()
+        val idx = player.currentMediaItemIndex
+        val pos = player.currentPosition
+        val ids = if (queueDirty || lastSavedQueue.isEmpty()) {
+            (0 until player.mediaItemCount).joinToString(",") { player.getMediaItemAt(it).mediaId }
+        } else lastSavedQueue
+        queueDirty = false
+        if (ids == lastSavedQueue && idx == lastSavedIndex && pos == lastSavedPos) return
+        val ed = prefs.edit().putInt("index", idx).putLong("pos", pos)
+        if (ids != lastSavedQueue) ed.putString("queue", ids)
+        ed.apply()
+        lastSavedQueue = ids; lastSavedIndex = idx; lastSavedPos = pos
     }
 
     private val gate = ResumeGate()
@@ -261,7 +318,7 @@ class PlaybackService : MediaSessionService() {
         val attrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         player = ExoPlayer.Builder(this, renderers())
             .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this).setDataSourceFactory(DsdSource.factory(this)))
-            .setAudioAttributes(attrs, true)
+            .setAudioAttributes(attrs, Logic.handleAudioFocus(prefs.getBoolean("ignoreFocus", false)))
             .setHandleAudioBecomingNoisy(!prefs.getBoolean("usb", false)).setWakeMode(C.WAKE_MODE_LOCAL).build()
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
@@ -307,8 +364,12 @@ class PlaybackService : MediaSessionService() {
                         if (!running || player !== targetPlayer || targetPlayer.mediaItemCount > 0) return@post
                         if (valid.size != ids.size) {
                             val kept = Logic.resumeState(valid.joinToString(","), savedIndex, savedPos)
-                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                            if (kept == null) { prefs.edit().remove("queue").remove("index").remove("pos").apply(); resetQueueCache() }
+                            else {
+                                val q = kept.ids.joinToString(",")
+                                prefs.edit().putString("queue", q).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                                syncQueueCache(q, kept.index, kept.positionMs)
+                            }
                         }
                         val restored = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
                         if (restored != null) {
@@ -341,8 +402,8 @@ class PlaybackService : MediaSessionService() {
             override fun onRepeatModeChanged(mode: Int) { prefs.edit().putInt("repeat", mode).apply() }
             override fun onShuffleModeEnabledChanged(on: Boolean) { played.clear(); played.add(player.currentMediaItemIndex); prefs.edit().putBoolean("shuffle", on).apply() }
             override fun onTimelineChanged(timeline: Timeline, reason: Int) {
-                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) played.clear()
-                if (player.mediaItemCount == 0) prefs.edit().remove("queue").apply() else save()
+                if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) { played.clear(); queueDirty = true }
+                if (player.mediaItemCount == 0) { prefs.edit().remove("queue").apply(); resetQueueCache() } else save()
             }
             override fun onTracksChanged(tracks: Tracks) = dsp()
             override fun onPlaybackStateChanged(state: Int) {
@@ -381,11 +442,14 @@ class PlaybackService : MediaSessionService() {
                         if (kept == null) {
                             player.clearMediaItems()
                             prefs.edit().remove("queue").remove("index").remove("pos").apply()
+                            resetQueueCache()
                             log("再生できない曲をキューから除去（キューが空になりました）")
                             return@runCatching
                         }
                         player.setMediaItems(kept.ids.map { named(it) }, kept.index, 0)
-                        prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
+                        val q = kept.ids.joinToString(",")
+                        prefs.edit().putString("queue", q).putInt("index", kept.index).putLong("pos", 0).apply()
+                        syncQueueCache(q, kept.index, 0L)
                         log("再生できない曲をキューから除去して次へ")
                         player.prepare()
                         if (player.playWhenReady) player.play()
@@ -403,8 +467,12 @@ class PlaybackService : MediaSessionService() {
                             ?: saved.getOrNull(prefs.getInt("index", 0))
                         if (failedId != null && failedId in saved) {
                             val kept = Logic.withoutFailed(saved, prefs.getInt("index", 0), saved.indexOf(failedId))
-                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", 0).apply()
+                            if (kept == null) { prefs.edit().remove("queue").remove("index").remove("pos").apply(); resetQueueCache() }
+                            else {
+                                val q = kept.ids.joinToString(",")
+                                prefs.edit().putString("queue", q).putInt("index", kept.index).putLong("pos", 0).apply()
+                                syncQueueCache(q, kept.index, 0L)
+                            }
                         }
                     }
                 }
@@ -455,8 +523,12 @@ class PlaybackService : MediaSessionService() {
                         val validIds = AudioFiles.playableIds(this@PlaybackService, savedIds)
                         if (validIds.size != savedIds.size) {
                             val kept = Logic.resumeState(validIds.joinToString(","), prefs.getInt("index", 0), prefs.getLong("pos", 0))
-                            if (kept == null) prefs.edit().remove("queue").remove("index").remove("pos").apply()
-                            else prefs.edit().putString("queue", kept.ids.joinToString(",")).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                            if (kept == null) { prefs.edit().remove("queue").remove("index").remove("pos").apply(); resetQueueCache() }
+                            else {
+                                val q = kept.ids.joinToString(",")
+                                prefs.edit().putString("queue", q).putInt("index", kept.index).putLong("pos", kept.positionMs).apply()
+                                syncQueueCache(q, kept.index, kept.positionMs)
+                            }
                         }
                         val resume = Logic.resumeState(prefs.getString("queue", ""), prefs.getInt("index", 0), prefs.getLong("pos", 0))
                         if (resume == null) {
@@ -480,7 +552,10 @@ class PlaybackService : MediaSessionService() {
                 return future
             }
             override fun onAddMediaItems(s: MediaSession, c: MediaSession.ControllerInfo, items: MutableList<MediaItem>) =
-                Futures.immediateFuture(items.map { named(it.mediaId) }.toMutableList())
+                Futures.immediateFuture(items.map { item ->
+                    if (!item.mediaMetadata.title.isNullOrEmpty() && item.localConfiguration != null) item
+                    else namedFast(item.mediaId, item.mediaMetadata)
+                }.toMutableList())
         }).build()
         am.registerAudioDeviceCallback(devices, handler)
         runCatching { eq = android.media.audiofx.Equalizer(0, player.audioSessionId) }
@@ -524,15 +599,54 @@ class PlaybackService : MediaSessionService() {
             LibraryOps.shuffleAfterInsert(order.toIntArray(), current, ids.size), System.nanoTime()))
     }
 
-    private val names = HashMap<String, String>()
+    private val names = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val namesLoading = java.util.concurrent.atomic.AtomicBoolean(false)
     private val played = HashSet<Int>()
+    private fun prefetchNames(video: Boolean) {
+        if (!namesLoading.compareAndSet(false, true)) return
+        Thread {
+            try {
+                runCatching {
+                    contentResolver.query(
+                        if (video) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                        arrayOf("_id", "_display_name"), null, null, null
+                    )?.use {
+                        while (it.moveToNext()) {
+                            val nid = it.getString(0)
+                            if (nid != null) names[(if (video) "v" else "") + nid] = it.getString(1) ?: ""
+                        }
+                    }
+                }
+            } finally {
+                namesLoading.set(false)
+            }
+        }.start()
+    }
+    /** メインスレッドをMediaStore全件クエリで止めずに即座にMediaItemを返す */
+    private fun namedFast(id: String, fallback: androidx.media3.common.MediaMetadata? = null): MediaItem {
+        val item = mediaItem(id)
+        val cached = names[id]
+        if (cached != null) {
+            return if (cached.isEmpty()) item else item.buildUpon().setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(cached).build()).build()
+        }
+        if (id.startsWith("file:")) {
+            val seg = item.localConfiguration?.uri?.lastPathSegment.orEmpty()
+            if (seg.isNotEmpty()) {
+                names[id] = seg
+                return item.buildUpon().setMediaMetadata(androidx.media3.common.MediaMetadata.Builder().setTitle(seg).build()).build()
+            }
+        } else if (!id.startsWith("content:")) {
+            prefetchNames(id.startsWith("v"))
+        }
+        return if (fallback != null && !fallback.title.isNullOrEmpty()) item.buildUpon().setMediaMetadata(fallback).build() else item
+    }
     /** 通知にはファイル名を出す */
     private fun named(id: String): MediaItem {
         val item = mediaItem(id)
-        if (id !in names) runCatching {
+        if (!names.containsKey(id)) runCatching {
             val uri = item.localConfiguration!!.uri
             if (id.startsWith("file:")) names[id] = uri.lastPathSegment!!
-            else if (id.startsWith("content:")) contentResolver.query(uri, arrayOf("_display_name"), null, null, null)?.use { if (it.moveToFirst()) names[id] = it.getString(0) }
+            else if (id.startsWith("content:")) contentResolver.query(uri, arrayOf("_display_name"), null, null, null)?.use { if (it.moveToFirst()) names[id] = it.getString(0) ?: "" }
             else { // まとめて読み、曲ごとの問い合わせを避ける
                 val video = id.startsWith("v")
                 contentResolver.query(if (video) android.provider.MediaStore.Video.Media.EXTERNAL_CONTENT_URI else android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
@@ -631,6 +745,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         running = false
+        if (synchronized(logBuf) { logLoaded }) flushLog.run()
         save(); handler.removeCallbacksAndMessages(null); am.unregisterAudioDeviceCallback(devices)
         silentTrack?.let { runCatching { it.release() } }; silentTrack = null
         runCatching { unregisterReceiver(usb) }; runCatching { unregisterReceiver(usbSys) }

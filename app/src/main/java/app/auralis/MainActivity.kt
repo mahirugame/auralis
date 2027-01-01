@@ -137,7 +137,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun prepareExternal() { player?.sendCustomCommand(SessionCommand("ready", Bundle.EMPTY), Bundle.EMPTY) }
     fun load() { loading?.cancel(); loading = viewModelScope.launch { songs = withContext(Dispatchers.IO) { MusicRepository(getApplication()).run { songs() + videos() } } ; scanFormats(songs); prepareExternal() } }
-    fun play(list: List<Song>, i: Int) = player?.run { setMediaItems(list.map { mediaItem(it.id) }, i, 0); prepare(); play() }
+    private var playJob: Job? = null
+    private var playToken = 0L
+    private fun mediaItemWithMeta(s: Song): MediaItem {
+        val base = mediaItem(s.id)
+        return if (s.title.isEmpty()) base
+        else base.buildUpon().setMediaMetadata(
+            androidx.media3.common.MediaMetadata.Builder().setTitle(s.title).setArtist(s.artist).setAlbumTitle(s.album).build()
+        ).build()
+    }
+    fun play(list: List<Song>, i: Int) {
+        val p = player ?: return
+        if (list.isEmpty() || i !in list.indices) return
+        playJob?.cancel()
+        val token = ++playToken
+        val target = mediaItemWithMeta(list[i])
+        p.setMediaItem(target, 0)
+        p.prepare()
+        p.play()
+        if (list.size <= 1) return
+        val before = if (i > 0) list.subList(0, i).toList() else emptyList()
+        val after = if (i + 1 < list.size) list.subList(i + 1, list.size).toList() else emptyList()
+        playJob = viewModelScope.launch {
+            val (beforeItems, afterItems) = withContext(Dispatchers.Default) {
+                before.map { mediaItemWithMeta(it) } to after.map { mediaItemWithMeta(it) }
+            }
+            if (token != playToken || p.currentMediaItem?.mediaId != target.mediaId) return@launch
+            if (beforeItems.isNotEmpty()) p.addMediaItems(0, beforeItems)
+            if (afterItems.isNotEmpty()) p.addMediaItems(afterItems)
+        }
+    }
     fun sleep(min: Int) { player?.sendCustomCommand(SessionCommand("sleep", Bundle.EMPTY), Bundle().apply { putInt("min", min) }) }
     override fun onCleared() = MediaController.releaseFuture(future)
 }
@@ -461,21 +490,18 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun NowPlaying(vm: MainViewModel, simple: Boolean) {
-    var id by remember { mutableStateOf<String?>(null) }
-    var pos by remember { mutableFloatStateOf(0f) }
-    var len by remember { mutableFloatStateOf(1f) }
-    var drag by remember { mutableStateOf(false) }
-    LaunchedEffect(vm.player) {
-        while (true) {
-            vm.player?.let { id = it.currentMediaItem?.mediaId; len = it.duration.coerceAtLeast(1).toFloat(); if (!drag) pos = it.currentPosition.toFloat() }
-            delay(500)
-        }
-    }
+    var id by remember(vm.player) { mutableStateOf(vm.player?.currentMediaItem?.mediaId) }
     val prefs = androidx.compose.ui.platform.LocalContext.current.getSharedPreferences("state", android.content.Context.MODE_PRIVATE)
     val song = vm.songs.firstOrNull { it.id == id }
     var changes by remember { mutableIntStateOf(0) }
     DisposableEffect(vm.player) {
-        val listener = object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) { changes++ } }
+        id = vm.player?.currentMediaItem?.mediaId
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                id = player.currentMediaItem?.mediaId
+                changes++
+            }
+        }
         vm.player?.addListener(listener); onDispose { vm.player?.removeListener(listener) }
     }
     Text(song?.title ?: vm.playingTitle ?: "")

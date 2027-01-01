@@ -19,6 +19,8 @@ object ArtworkRepository {
     private val missing = LruCache<String, Boolean>(4000)
     private val locks = Array(16) { Mutex() } // 固定数なので増えない
     private val gate = Semaphore(3)
+    private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
+    private const val TRIM_INTERVAL = 32
 
     fun cached(key: String): Bitmap? = memory.get(key)
 
@@ -50,7 +52,8 @@ object ArtworkRepository {
         }
         if (raw != null && bitmap == null) error("画像が壊れている")
         file.outputStream().use { bitmap?.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-        trim(dir)
+        // 毎キャッシュミスでの全ファイル走査を避け、初回と32回書き込みごとに整理する
+        if (writesSinceTrim.getAndIncrement() % TRIM_INTERVAL == 0) trim(dir)
         if (bitmap == null) missing.put(key, true)
         return bitmap
     }

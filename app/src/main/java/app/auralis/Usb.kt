@@ -72,6 +72,13 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     private var ending = false
     private var playing = false
     private var muted = false
+    @Volatile private var cachedUsbDb = prefs.getInt("usbDb", -30).coerceIn(-60, 0)
+    private val dbListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, k ->
+        if (k == "usbDb") cachedUsbDb = sp.getInt("usbDb", -30).coerceIn(-60, 0)
+    }
+    init {
+        prefs.registerOnSharedPreferenceChangeListener(dbListener)
+    }
 
     // floatは受け付けると名乗らない(名乗るとデコーダーへfloat出力が要求される)
     private fun usbPcm(f: Format) = Usb.ready(ctx) && f.sampleMimeType == MimeTypes.AUDIO_RAW && f.pcmEncoding != C.ENCODING_PCM_FLOAT
@@ -85,6 +92,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         if (direct && wanted == opened && Usb.ready(ctx)) { ending = false; return }
         close()
         opened = wanted
+        cachedUsbDb = prefs.getInt("usbDb", -30).coerceIn(-60, 0)
         if (!Usb.ready(ctx)) prefs.edit().putString("usbState", Usb.why(ctx)).apply()
         dsd = if (inputFormat.sampleRate % 100 == 1 || inputFormat.sampleRate % 100 == 2) inputFormat.sampleRate % 100 else 0
         rate = inputFormat.sampleRate - dsd
@@ -115,7 +123,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (!direct) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (startUs == Long.MIN_VALUE) startUs = presentationTimeUs - Usb.played() * 1_000_000 / rate
-        val db = prefs.getInt("usbDb", -30)
+        val db = cachedUsbDb.coerceIn(-60, 0)
         if (dsd == 0 && db <= -60) {
             // -60dB継続中の毎バッファflush連打を防ぎ、ミュート遷移時のみ1回flushする
             if (Logic.shouldFlushOnMute(false, db, muted)) { Usb.flush(); muted = true }
@@ -141,5 +149,5 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun flush() { if (direct) Usb.flush(); startUs = Long.MIN_VALUE; ending = false; muted = false; super.flush() }
     private fun close() { if (direct) { Usb.close(); prefs.edit().putBoolean("usbActive", false).apply() }; direct = false; conn?.close(); conn = null; startUs = Long.MIN_VALUE; ending = false; muted = false }
     override fun reset() { close(); super.reset() }
-    override fun release() { close(); super.release() }
+    override fun release() { prefs.unregisterOnSharedPreferenceChangeListener(dbListener); close(); super.release() }
 }

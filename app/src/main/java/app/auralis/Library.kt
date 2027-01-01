@@ -34,7 +34,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
     var version by remember { mutableIntStateOf(0) }
     fun ids(k: String) = p.getString(k, "").orEmpty().split(",").filter { it.isNotEmpty() }
     fun put(k: String, v: List<String>) { p.edit().putString(k, v.joinToString(",")).apply(); version++ }
-    val byId = vm.songs.associateBy { it.id }
+    val byId = remember(vm.songs) { vm.songs.associateBy { it.id } }
     fun pick(k: String) = ids(k).mapNotNull { byId[it] }
 
     var adding by remember { mutableStateOf<List<String>?>(null) }
@@ -89,8 +89,9 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                         IconLabelButton({ csvImport.launch(arrayOf("text/csv", "text/*", "*/*")) }, IconRefresh, "マイリストをCSVから取り込み")
                     }
                     if (note.isNotEmpty()) Text(note, style = MaterialTheme.typography.bodySmall)
+                    val playlistKeys = remember(version) { p.all.keys.filter { it.startsWith("pl:") }.sorted() }
                     LazyColumn(Modifier.weight(1f)) {
-                        items(p.all.keys.filter { it.startsWith("pl:") }.sorted()) { k ->
+                        items(playlistKeys) { k ->
                             ListItem({ Text(LibraryOps.displayName(k)) }, Modifier.combinedClickable(
                                 onLongClick = { deleting = k }) { tab = k },
                                 supportingContent = { Glyph(IconDelete, "長押しで削除") })
@@ -112,8 +113,10 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                         tab.startsWith("ar=") -> vm.songs.filter { it.artist == tab.drop(3) }
                         else -> pick(tab)
                     }
-                    val seen = HashMap<String, Int>()
-                    val keys = list.map { "${it.id}#${seen.merge(it.id, 1, Int::plus)}" }
+                    val keys = remember(list) {
+                        val seen = HashMap<String, Int>()
+                        list.map { "${it.id}#${seen.merge(it.id, 1, Int::plus)}" }
+                    }
                     fun flip(id: String) { vm.selected = if (id in vm.selected) vm.selected - id else vm.selected + id }
                     Column {
                         if (tab.startsWith("al=") || tab.startsWith("ar=")) GroupHeader(vm, tab.drop(3), list)
@@ -121,6 +124,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                         if ((tab == "ロスレス" || tab == "ハイレゾ") && vm.scanning.isNotEmpty()) Text(vm.scanning)
                         val listState = rememberLazyListState()
                         val indexed = list.size > 20 && (tab == "曲" || tab == "ロスレス" || tab == "ハイレゾ" || tab.startsWith("al=") || tab.startsWith("ar="))
+                        val titles = remember(list, indexed) { if (indexed) list.map { it.title } else emptyList() }
                         Row(Modifier.weight(1f)) {
                         LazyColumn(Modifier.weight(1f), state = listState) {
                             itemsIndexed(list, key = { i, _ -> keys[i] }) { i, s ->
@@ -142,7 +146,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             }
                         }
-                        if (indexed) IndexBar(list.map { it.title }, listState)
+                        if (indexed) IndexBar(titles, listState)
                         }
                         if (vm.selected.isNotEmpty()) SelectionBar(vm, list, p, { adding = it }) { version++ }
                     }
@@ -266,13 +270,15 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Caution("音量上限やスリープタイマーは未検証です。安全装置として頼らないでください")
             n.toString() // 切替で描き直す
             listOf("offload" to "Offload再生", "bigBuf" to "大きいバッファ", "bit" to "USBビットパーフェクト要求(Android14+/16bit)",
+                "ignoreFocus" to "ゲーム併用（AudioFocusを無視）",
                 "simple" to "再生画面を簡易表示", "showArtist" to "アーティスト名を表示",
                 "showInfo" to "形式情報を表示", "jumpGuard" to "急な音量上昇で一時停止",
                 "direct" to "Direct向け出力(DSPなし・USB直接出力許可時のみfloat)", "autoResume" to "DAC再接続後に自動で再生再開").forEach { (k, label) ->
                 IconLabelButton({ flip(k) }, IconSettings, "$label:" + if (p.getBoolean(k, false)) "オン" else "オフ", tint = if (p.getBoolean(k, false)) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            Text("※「ゲーム併用」は既定OFF。ONにすると他アプリ（ゲーム等）の音が鳴ってもAuralisが自動停止しません。既定PCMバッファは500–1,500ms（大きいバッファ時は2,000ms）。", style = MaterialTheme.typography.bodySmall)
             Text("※Direct向け出力がONでも「DAC direct出力を許可」がOFFのときは、本体出力へfloatを強制しません。Direct向け出力・float出力時はPEQ無効。", style = MaterialTheme.typography.bodySmall)
-            Text("USB状態: ${p.getString("bitState", "-")}（EQ・ReplayGainはOFFに）。Offload/バッファは再起動後に反映")
+            Text("USB状態: ${p.getString("bitState", "-")}（EQ・ReplayGainはOFFに）。Offload/バッファ/ゲーム併用は再構築後に反映")
             var dim by remember(n) { mutableFloatStateOf(p.getInt("dimMin", 0).toFloat()) }
             Text("タイマー開始から${dim.toInt()}分後にアプリ音量を半分へ（0=しない）")
             Slider(dim, { dim = it; p.edit().putInt("dimMin", it.toInt()).apply() }, valueRange = 0f..120f)

@@ -348,4 +348,35 @@ class LogicTest {
         assertEquals(-6, Logic.usbDbStep(-6, 1, 50))
         assertEquals(-6, Logic.usbDbStep(-7, 1, 50))
     }
+    @Test fun pickApkAssetPrefersMatchingAbiAndFallsBackToUniversal() {
+        val assets = listOf(
+            "Auralis-0.4.8-beta-arm64-v8a.apk",
+            "Auralis-0.4.8-beta-armeabi-v7a.apk",
+            "Auralis-0.4.8-beta-x86.apk",
+            "Auralis-0.4.8-beta-x86_64.apk",
+            "Auralis-0.4.8-beta.apk",
+            "Auralis-0.4.8-beta-source.zip",
+            "SHA256SUMS.txt",
+        )
+        assertEquals("Auralis-0.4.8-beta-arm64-v8a.apk", Logic.pickApkAssetName(listOf("arm64-v8a", "armeabi-v7a"), assets))
+        assertEquals("Auralis-0.4.8-beta-armeabi-v7a.apk", Logic.pickApkAssetName(listOf("armeabi-v7a", "armeabi"), assets))
+        assertEquals("Auralis-0.4.8-beta-x86_64.apk", Logic.pickApkAssetName(listOf("x86_64", "x86"), assets))
+        assertEquals("Auralis-0.4.8-beta-x86.apk", Logic.pickApkAssetName(listOf("x86"), assets))
+        assertEquals("Auralis-0.4.8-beta.apk", Logic.pickApkAssetName(listOf("riscv64"), assets))
+        // 非対応 ABI 専用 APK しかない場合は null（誤ダウンロード防止）
+        assertEquals(null, Logic.pickApkAssetName(listOf("armeabi-v7a"), listOf("Auralis-0.4.8-beta-arm64-v8a.apk")))
+        // ユニバーサル単独配布（0.5-beta）
+        assertEquals("Auralis-0.5-beta.apk", Logic.pickApkAssetName(listOf("arm64-v8a"), listOf("Auralis-0.5-beta.apk")))
+    }
+    @Test fun audioFocusAndPcmBufferFollowBgCoexistenceSettings() {
+        // 既定（ignoreFocus=false）では AudioFocus を扱う（従来どおり）。ON のときだけ無視する。
+        assertEquals(true, Logic.handleAudioFocus(ignoreFocus = false))
+        assertEquals(false, Logic.handleAudioFocus(ignoreFocus = true))
+        // PCMバッファ長：既定はBG音切れ対策で 500–1,500ms、bigBuf 時は 2,000ms
+        assertEquals(500_000 to 1_500_000, Logic.pcmBufferUs(bigBuf = false))
+        assertEquals(2_000_000 to 2_000_000, Logic.pcmBufferUs(bigBuf = true))
+        // 0.5-beta は 0.4.6-beta / 0.4.7-beta より新しい版と判定されること
+        assertEquals(true, Logic.isNewer("0.5-beta", "0.4.6-beta"))
+        assertEquals(true, Logic.isNewer("0.5-beta", "0.4.7-beta"))
+    }
 }

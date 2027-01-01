@@ -274,6 +274,11 @@ object Logic {
         (if (isWide(widthDp, heightDp)) minOf(heightDp - 140, widthDp * 2 / 5) else minOf(widthDp - 32, heightDp * 45 / 100)).coerceIn(120, 480)
     /** Offloadは音声処理を通らないので、直接出力・DSPを使う時は無効 */
     fun offloadAllowed(wanted: Boolean, anyOfUsbDirectDsp: Boolean) = wanted && !anyOfUsbDirectDsp
+    /** ゲーム併用（AudioFocus無視）が ON のときだけ false（既定 OFF では true を維持） */
+    fun handleAudioFocus(ignoreFocus: Boolean): Boolean = !ignoreFocus
+    /** PCMバッファ長(us)。既定はBG音切れ対策で 500–1,500ms、bigBuf時は 2,000ms */
+    fun pcmBufferUs(bigBuf: Boolean): Pair<Int, Int> =
+        if (bigBuf) 2_000_000 to 2_000_000 else 500_000 to 1_500_000
     /** 取得できない値(0以下)は推測しない */
     fun hz(v: Int) = if (v <= 0) "取得不可" else "${java.math.BigDecimal(v).movePointLeft(3).stripTrailingZeros().toPlainString()} kHz"
     fun bits(v: Int) = if (v <= 0) "取得不可" else "$v bit"
@@ -381,5 +386,27 @@ object Logic {
         if (v.size < 6) return null
         val peq = if (v.size >= 16) v.subList(7, 16).mapNotNull { it.toFloatOrNull() } else emptyList()
         return v.take(if (v.size >= 16) 7 else 6) to peq
+    }
+    /**
+     * GitHub Releases の APK アセット一覧から、端末 ABI に最適な1件を選ぶ。
+     * - 優先順1: supportedAbis の先頭から一致する `-{abi}.apk`（完全一致サフィックスで x86 / x86_64 誤認を防ぐ）
+     * - 優先順2: ABI サフィックスを持たないユニバーサル APK（例: `Auralis-0.5-beta.apk`）または `-universal.apk`
+     * - いずれも無ければ null（非対応 ABI 専用 APK は絶対に選ばない）
+     */
+    private val knownAbis = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+    fun pickApkAssetName(supportedAbis: List<String>, assetNames: List<String>): String? {
+        val apks = assetNames.filter { it.endsWith(".apk", ignoreCase = true) }
+        if (apks.isEmpty()) return null
+        for (abi in supportedAbis) {
+            val suffix = "-${abi.lowercase()}.apk"
+            val hit = apks.firstOrNull { it.lowercase().endsWith(suffix) }
+            if (hit != null) return hit
+        }
+        // ユニバーサル APK フォールバック（`-universal.apk` 明示または既知 ABI サフィックスなし）
+        apks.firstOrNull { it.lowercase().endsWith("-universal.apk") }?.let { return it }
+        return apks.firstOrNull { name ->
+            val lower = name.lowercase()
+            knownAbis.none { abi -> lower.endsWith("-$abi.apk") }
+        }
     }
 }

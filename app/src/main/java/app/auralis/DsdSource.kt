@@ -18,6 +18,30 @@ import kotlin.math.*
 class DsdSource(private val ctx: Context, private val normal: DataSource) : BaseDataSource(false) {
     companion object {
         fun factory(ctx: Context) = DataSource.Factory { DsdSource(ctx, DefaultDataSource(ctx, true)) }
+        private val ALAC_BYTES = byteArrayOf('a'.code.toByte(), 'l'.code.toByte(), 'a'.code.toByte(), 'c'.code.toByte())
+        private const val MOOV_CHUNK_BYTES = 65_536
+        private const val MOOV_MAX_SCAN_BYTES = 2 * 1024 * 1024L
+        private const val MP4_MAX_BOXES = 64
+        private const val FIR_CACHE_MAX = 4
+        private val firCache = object : LinkedHashMap<String, Array<FloatArray>>(FIR_CACHE_MAX + 1, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Array<FloatArray>>?) = size > FIR_CACHE_MAX
+        }
+        private fun firTable(bpo: Int, rate: Int, lsb: Boolean): Array<FloatArray> {
+            val key = "$bpo|$rate|$lsb"
+            synchronized(firCache) { firCache[key]?.let { return it } }
+            val taps = bpo * 64
+            val h = DoubleArray(taps) { i ->
+                val x = i - (taps - 1) / 2.0
+                val w = 0.42 - 0.5 * cos(2 * PI * i / (taps - 1)) + 0.08 * cos(4 * PI * i / (taps - 1))
+                w * sin(2 * PI * 30000 / rate * x) / (PI * x)
+            }
+            val sum = h.sum()
+            val built = Array(taps / 8) { k -> FloatArray(256) { v ->
+                (0..7).sumOf { j -> (if (v shr (if (lsb) j else 7 - j) and 1 == 1) 1.0 else -1.0) * h[k * 8 + j] / sum }.toFloat()
+            } }
+            synchronized(firCache) { firCache[key] = built }
+            return built
+        }
     }
     private var source: Uri? = null
     private var file: FileInputStream? = null
@@ -36,12 +60,72 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
     private var lsbFirst = false
     private var header = ByteArray(44)
     private val cache = ByteArray(1024 * 8)
+    private var renderSrc = ByteArray(0)
+    private var renderRaw = ByteArray(0)
     private lateinit var table: Array<FloatArray>
 
     private fun read(at: Long, n: Int): ByteBuffer {
         val b = ByteBuffer.allocate(n)
         while (b.hasRemaining()) if (file!!.channel.read(b, at + b.position()) < 0) break
         b.flip(); return b
+    }
+    /** トップレベル MP4/M4A ボックスを辿り、moov 内（上限2MB）に alac タグがあるか判定する */
+    private fun isAlacContainer(sz: Long): Boolean {
+        var pos = 0L
+        var boxes = 0
+        while (pos + 8 <= sz && boxes < MP4_MAX_BOXES) {
+            boxes++
+            val hdr = read(pos, 8)
+            if (hdr.limit() < 8) return false
+            hdr.order(ByteOrder.BIG_ENDIAN)
+            var boxSize = hdr.int.toLong() and 0xFFFFFFFFL
+            val typeBytes = ByteArray(4)
+            hdr.get(typeBytes)
+            val type = String(typeBytes, Charsets.ISO_8859_1)
+            var hdrLen = 8L
+            if (boxSize == 1L) {
+                if (pos + 16 > sz) return false
+                val ext = read(pos + 8, 8)
+                if (ext.limit() < 8) return false
+                ext.order(ByteOrder.BIG_ENDIAN)
+                boxSize = ext.long
+                hdrLen = 16L
+            } else if (boxSize == 0L) {
+                boxSize = sz - pos
+            }
+            if (boxSize < hdrLen || boxSize > sz - pos) return false
+            if (type == "moov") {
+                val start = pos + hdrLen
+                val end = minOf(pos + boxSize, start + MOOV_MAX_SCAN_BYTES)
+                return scanRangeContains(start, end, ALAC_BYTES)
+            }
+            pos += boxSize
+        }
+        return false
+    }
+    private fun scanRangeContains(start: Long, end: Long, needle: ByteArray): Boolean {
+        val overlap = needle.size - 1
+        val buf = ByteArray(MOOV_CHUNK_BYTES + overlap)
+        var cur = start
+        var carry = 0
+        while (cur < end) {
+            val want = minOf(MOOV_CHUNK_BYTES.toLong(), end - cur).toInt()
+            val bb = ByteBuffer.wrap(buf, carry, want)
+            while (bb.hasRemaining()) if (file!!.channel.read(bb, cur + bb.position()) < 0) break
+            val got = bb.position()
+            if (got <= 0) break
+            val total = carry + got
+            val last = total - needle.size
+            var i = 0
+            while (i <= last) {
+                if (buf[i] == needle[0] && buf[i + 1] == needle[1] && buf[i + 2] == needle[2] && buf[i + 3] == needle[3]) return true
+                i++
+            }
+            carry = minOf(overlap, total)
+            if (carry > 0) System.arraycopy(buf, total - carry, buf, 0, carry)
+            cur += got
+        }
+        return false
     }
     private fun tag(at: Long) = String(read(at, 4).array())
 
@@ -50,8 +134,9 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
         file = runCatching { ParcelStream(ctx, spec.uri) }.getOrNull()
         val magic = if (file == null) "" else runCatching { tag(0) }.getOrDefault("")
         val dst = magic == "FRM8" && DsdHeader.parse(file!!.channel.size()) { at, n -> read(at, n).let { it.array().copyOf(it.limit()) } }.dst
-        val alac = file != null && runCatching { String(read(4, 4).array()) == "ftyp" && listOf(0L, maxOf(0L, file!!.channel.size() - 262144)).any {
-            val b = read(it, 262144); String(b.array(), 0, b.limit(), Charsets.ISO_8859_1).contains("alac") } }.getOrDefault(false)
+        val alac = file != null && runCatching {
+            String(read(4, 4).array()) == "ftyp" && isAlacContainer(file!!.channel.size())
+        }.getOrDefault(false)
         val ffmpeg = spec.uri.toString() in ctx.getSharedPreferences("state", Context.MODE_PRIVATE).getStringSet("ffmpegRetry", emptySet()).orEmpty() ||
             dst || alac || magic == "MAC " || magic == "wvpk" || magic == "FORM"
         passthrough = ffmpeg || (magic != "DSD " && magic != "FRM8")
@@ -79,16 +164,7 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
         if (out != 0) ctx.getSharedPreferences("state", Context.MODE_PRIVATE).edit().putString("mode", if (out == 1) "ネイティブDSD" else "DoP").apply()
         frames = bytes / bpo - 8
         if (frames <= 0) throw java.io.IOException("DSDデータが短すぎる")
-        val taps = bpo * 64
-        val h = DoubleArray(taps) { i ->
-            val x = i - (taps - 1) / 2.0
-            val w = 0.42 - 0.5 * cos(2 * PI * i / (taps - 1)) + 0.08 * cos(4 * PI * i / (taps - 1))
-            w * sin(2 * PI * 30000 / rate * x) / (PI * x)
-        }
-        val sum = h.sum()
-        table = Array(taps / 8) { k -> FloatArray(256) { v ->
-            (0..7).sumOf { j -> (if (v shr (if (lsb) j else 7 - j) and 1 == 1) 1.0 else -1.0) * h[k * 8 + j] / sum }.toFloat()
-        } }
+        table = firTable(bpo, rate, lsb)
         val len = frames * ch * width
         header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
             put("RIFF".toByteArray()); putInt((len + 36).toInt()); put("WAVEfmt ".toByteArray()); putInt(16)
@@ -139,9 +215,11 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
 
     private fun render(start: Long) {
         val need = 1024 * bpo + table.size
+        if (renderSrc.size < need) renderSrc = ByteArray(need)
+        val src = renderSrc
         for (c in 0 until ch) {
             val from = start * bpo
-            val src = ByteArray(need) { 0x69 }
+            java.util.Arrays.fill(src, 0, need, 0x69.toByte())
             if (dsf) {
                 var done = 0
                 while (done < need) {
@@ -152,8 +230,12 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
                     done += n
                 }
             } else {
-                val b = read(data + from * ch, need * ch)
-                for (i in 0 until b.limit() / ch) src[i] = b.get(i * ch + c)
+                val rawNeed = need * ch
+                if (renderRaw.size < rawNeed) renderRaw = ByteArray(rawNeed)
+                val b = ByteBuffer.wrap(renderRaw, 0, rawNeed)
+                while (b.hasRemaining()) if (file!!.channel.read(b, data + from * ch + b.position()) < 0) break
+                val framesRead = b.position() / ch
+                for (i in 0 until framesRead) src[i] = renderRaw[i * ch + c]
             }
             if (out != 0) for (f in 0 until 1024) {
                 val o = (f * ch + c) * width

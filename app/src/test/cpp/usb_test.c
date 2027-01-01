@@ -7,6 +7,7 @@
 #include "../../main/cpp/usb.c"
 static int allocs, frees, submits, cancels, fail_alloc, fail_submit, uac1_fail, sel = 1, good_source = 11;
 static struct libusb_transfer *q[8]; static int cancelled[8], speed = LIBUSB_SPEED_HIGH;
+static pthread_mutex_t q_mx = PTHREAD_MUTEX_INITIALIZER;
 /* UAC2: 端子1 -> selector 9 -> source 10/11 */
 static unsigned char ac2[] = {17,0x24,2,1, 1,1,0,9, 0,0,0,0,0,0,0,0,0, 8,0x24,0x0A,10,1,1,0,0, 8,0x24,0x0A,11,1,1,0,0, 9,0x24,0x0B,9,2,10,11,3,0};
 static unsigned char as2[] = {16,0x24,1,1,0,1,1,0,0,0,2,0,0,0,0,0, 6,0x24,2,1,4,32};
@@ -54,22 +55,51 @@ struct libusb_transfer *libusb_alloc_transfer(int n) {
 void libusb_free_transfer(struct libusb_transfer *t) { if (t) { frees++; free(t); } }
 int libusb_submit_transfer(struct libusb_transfer *t) {
     if (fail_submit && ++submits >= fail_submit) return -1;
-    for (int i = 0; i < 8; i++) if (!q[i]) { cancelled[i] = 0; q[i] = t; return 0; }
+    pthread_mutex_lock(&q_mx);
+    for (int i = 0; i < 8; i++) if (!q[i]) { cancelled[i] = 0; q[i] = t; pthread_mutex_unlock(&q_mx); return 0; }
+    pthread_mutex_unlock(&q_mx);
     return -1;
 }
-int libusb_cancel_transfer(struct libusb_transfer *t) { for (int i = 0; i < 8; i++) if (q[i] == t) { cancelled[i] = 1; cancels++; } return 0; }
+int libusb_cancel_transfer(struct libusb_transfer *t) {
+    pthread_mutex_lock(&q_mx);
+    for (int i = 0; i < 8; i++) if (q[i] == t) { cancelled[i] = 1; cancels++; }
+    pthread_mutex_unlock(&q_mx);
+    return 0;
+}
 /* 取り消された転送だけを完了させる */
 int libusb_handle_events_timeout(libusb_context *c, struct timeval *tv) {
-    for (int i = 0; i < 8; i++) if (q[i] && cancelled[i]) { struct libusb_transfer *t = q[i]; q[i] = NULL; t->status = LIBUSB_TRANSFER_CANCELLED; t->callback(t); }
+    struct libusb_transfer *done_list[8]; int n = 0;
+    pthread_mutex_lock(&q_mx);
+    for (int i = 0; i < 8; i++) if (q[i] && cancelled[i]) { done_list[n++] = q[i]; q[i] = NULL; cancelled[i] = 0; }
+    pthread_mutex_unlock(&q_mx);
+    for (int i = 0; i < n; i++) { done_list[i]->status = LIBUSB_TRANSFER_CANCELLED; done_list[i]->callback(done_list[i]); }
     usleep(1000); return 0;
 }
 #define CALL(n) Java_app_auralis_Usb_##n
-static void reset(int v2) { stop(); memset(q, 0, sizeof q); allocs = frees = submits = cancels = fail_alloc = fail_submit = uac1_fail = 0; sel = 1; device(v2); }
+static void reset(int v2) { stop(); pthread_mutex_lock(&q_mx); memset(q, 0, sizeof q); memset(cancelled, 0, sizeof cancelled); pthread_mutex_unlock(&q_mx); allocs = frees = submits = cancels = fail_alloc = fail_submit = uac1_fail = 0; sel = 1; device(v2); }
 static long size;
 static void *addr(JNIEnv *e, jobject o) { return o; }
 static jlong capacity(JNIEnv *e, jobject o) { return size; }
 static const struct N fake = {addr, capacity}; static JNIEnv env = &fake;
 static void *flusher(void *p) { (void)p; for (int k = 0; k < 50; k++) { CALL(flush)(&env, 0); usleep(200); } return NULL; }
+static _Atomic int stress_stop;
+static unsigned char stress_pcm[4096];
+static void *writer_stress(void *p) {
+    (void)p;
+    while (!stress_stop) {
+        (void)CALL(write)(&env, 0, stress_pcm, 0, (jint)sizeof stress_pcm, 2, 0, 1.0f);
+        usleep(20);
+    }
+    return NULL;
+}
+static void *flusher_stress(void *p) {
+    (void)p;
+    while (!stress_stop) {
+        CALL(flush)(&env, 0);
+        usleep(50);
+    }
+    return NULL;
+}
 int main(void) {
     reset(1); assert(start(3, 96000, 2, 24, 0) == 4); assert(sel == 2); assert(fbx && fbx->endpoint == 0x81);
     lens[0] = 10; assert(CALL(pending)(0, 0)); lens[0] = 0; assert(!CALL(pending)(0, 0));
@@ -104,14 +134,15 @@ int main(void) {
     }
     /* 切断 -> write失敗 -> 解放 -> 再接続 */
     reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
-    q[0]->status = LIBUSB_TRANSFER_NO_DEVICE; { struct libusb_transfer *t = q[0]; q[0] = NULL; t->callback(t); }
+    { pthread_mutex_lock(&q_mx); struct libusb_transfer *t = q[0]; q[0] = NULL; cancelled[0] = 0; pthread_mutex_unlock(&q_mx);
+      t->status = LIBUSB_TRANSFER_NO_DEVICE; t->callback(t); }
     assert(PUT(in16, 2, 0, 1) == -1); CALL(close)(&env, 0); assert(!h && allocs == frees);
     reset(1); assert(start(3, 96000, 2, 24, 0) == 4); stop();
     /* 端から端まで: write -> 転送完了 -> 次のパケットに同じバイト列 */
     reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
     { unsigned char tone[1536]; for (int k = 0; k < 1536; k += 3) { tone[k] = 1; tone[k+1] = 2; tone[k+2] = 3; }
       size = 1536; assert(CALL(write)(&env, 0, tone, 0, 1536, 3, 0, 1) == 1536); CALL(pause)(&env, 0, 0);
-      struct libusb_transfer *t = q[0]; pthread_mutex_lock(&mx); q[0] = NULL; pthread_mutex_unlock(&mx);
+      pthread_mutex_lock(&q_mx); struct libusb_transfer *t = q[0]; q[0] = NULL; cancelled[0] = 0; pthread_mutex_unlock(&q_mx);
       t->status = LIBUSB_TRANSFER_COMPLETED; t->callback(t);
       assert(t->buffer[0] == 0 && t->buffer[1] == 1 && t->buffer[2] == 2 && t->buffer[3] == 3); }
     /* フルスピードUAC1: 48kHz/16bitで192バイト、44.1kHzで180バイトちょうど */
@@ -195,5 +226,28 @@ int main(void) {
           usleep(3000); stop(); pthread_join(ft1, NULL);
           assert(!h && allocs == frees);
       } }
+    /* 回帰: 並行 write / flush / start / stop ストレス（UAF・デッドロック・リークなし） */
+    { for (size_t k = 0; k + 1 < sizeof stress_pcm; k += 2) {
+          int16_t v = (int16_t)(sinf((float)k / 20.0f) * 16000.0f);
+          stress_pcm[k] = (unsigned char)(v & 0xFF);
+          stress_pcm[k + 1] = (unsigned char)((v >> 8) & 0xFF);
+      }
+      size = (long)sizeof stress_pcm;
+      stress_stop = 0;
+      pthread_t wt1, wt2, ft2;
+      assert(!pthread_create(&wt1, NULL, writer_stress, NULL));
+      assert(!pthread_create(&wt2, NULL, writer_stress, NULL));
+      assert(!pthread_create(&ft2, NULL, flusher_stress, NULL));
+      for (int round = 0; round < 40; round++) {
+          reset(1);
+          assert(start(3, 96000, 2, 24, 0) == 4);
+          usleep(200 + (round % 5) * 150);
+          stop();
+          assert(!h && !ring && allocs == frees);
+      }
+      stress_stop = 1;
+      pthread_join(wt1, NULL);
+      pthread_join(wt2, NULL);
+      pthread_join(ft2, NULL); }
     puts("USB PASS"); return 0;
 }

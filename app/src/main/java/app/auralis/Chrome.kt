@@ -16,7 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import androidx.media3.common.Player
-/** 音源→処理→出力 を1秒ごとに読み直す。取得できない値は「-」 */
+/** 音源→処理→出力 を設定変更に追従して読む。取得できない値は「-」 */
 @Composable
 private fun signal(): Triple<String, String, String> {
     val ctx = LocalContext.current
@@ -32,7 +32,15 @@ private fun signal(): Triple<String, String, String> {
             if (usb) p.getString("usbState", "-").orEmpty() else p.getString("backendNow", "-").orEmpty())
     }
     var value by remember { mutableStateOf(read()) }
-    LaunchedEffect(Unit) { while (true) { value = read(); delay(1000) } }
+    DisposableEffect(p) {
+        val watch = setOf("src", "eqOn", "peqOn", "rg", "usb", "usbActive", "usbDb", "direct", "usbState", "backendNow")
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == null || k in watch) value = read()
+        }
+        value = read()
+        p.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     return value
 }
 
@@ -53,9 +61,24 @@ fun SignalPath() {
     val s = signal()
     val ctx = LocalContext.current
     val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
-    // signal()の毎秒の更新で再描画される
     var tick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) { while (true) { delay(1000); tick++ } }
+    DisposableEffect(ctx, p) {
+        val am = ctx.getSystemService(android.media.AudioManager::class.java)
+        val watch = setOf("usb", "usbActive", "usbName", "srcRate", "srcBits", "usbRate", "usbBits", "outRate", "outBits")
+        val spListener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == null || k in watch) tick++
+        }
+        val devCb = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out android.media.AudioDeviceInfo>) { tick++ }
+            override fun onAudioDevicesRemoved(removed: Array<out android.media.AudioDeviceInfo>) { tick++ }
+        }
+        p.registerOnSharedPreferenceChangeListener(spListener)
+        am.registerAudioDeviceCallback(devCb, android.os.Handler(android.os.Looper.getMainLooper()))
+        onDispose {
+            p.unregisterOnSharedPreferenceChangeListener(spListener)
+            am.unregisterAudioDeviceCallback(devCb)
+        }
+    }
     val usb = remember(tick) { p.getBoolean("usb", false) && p.getBoolean("usbActive", false) }
     val device = remember(tick) { if (usb) p.getString("usbName", null) ?: "USB DAC（名称取得不可）" else routedDevice(ctx) }
     Panel {
@@ -105,24 +128,33 @@ private fun routedDevice(ctx: Context): String {
 @Composable
 fun MiniPlayer(vm: MainViewModel, expand: () -> Unit) {
     val song = vm.songs.firstOrNull { it.id == vm.playingId }
-    var playing by remember { mutableStateOf(false) }
-    var progress by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(vm.player) {
-        while (true) {
-            vm.player?.let { playing = it.playWhenReady && it.playbackState != 4
-                progress = if (it.duration > 0) (it.currentPosition.toFloat() / it.duration).coerceIn(0f, 1f) else 0f }
-            delay(400)
-        }
-    }
+    var playing by remember(vm.player) { mutableStateOf(vm.player?.let { it.playWhenReady && it.playbackState != 4 } == true) }
+    var progress by remember(vm.player) { mutableFloatStateOf(vm.player?.let { if (it.duration > 0) (it.currentPosition.toFloat() / it.duration).coerceIn(0f, 1f) else 0f } ?: 0f) }
     val p = LocalContext.current.getSharedPreferences("state", Context.MODE_PRIVATE)
     var lift by remember { mutableFloatStateOf(p.getFloat("miniY", 0f)) }
-    // シャッフル／リピートの状態（全画面プレイヤーと同じプレイヤーの状態を共有。定期読み直しで追従）
-    var shuffleOn by remember { mutableStateOf(false) }
-    var repeatMode by remember { mutableIntStateOf(Player.REPEAT_MODE_OFF) }
-    LaunchedEffect(vm.player) {
-        while (true) {
-            vm.player?.let { shuffleOn = it.shuffleModeEnabled; repeatMode = it.repeatMode }
-            delay(400)
+    var shuffleOn by remember(vm.player) { mutableStateOf(vm.player?.shuffleModeEnabled == true) }
+    var repeatMode by remember(vm.player) { mutableIntStateOf(vm.player?.repeatMode ?: Player.REPEAT_MODE_OFF) }
+    DisposableEffect(vm.player) {
+        val pl = vm.player
+        fun sync() {
+            if (pl == null) return
+            playing = pl.playWhenReady && pl.playbackState != 4
+            shuffleOn = pl.shuffleModeEnabled
+            repeatMode = pl.repeatMode
+            progress = if (pl.duration > 0) (pl.currentPosition.toFloat() / pl.duration).coerceIn(0f, 1f) else 0f
+        }
+        sync()
+        val listener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) { sync() }
+        }
+        pl?.addListener(listener)
+        onDispose { pl?.removeListener(listener) }
+    }
+    LaunchedEffect(vm.player, playing) {
+        val pl = vm.player ?: return@LaunchedEffect
+        while (playing) {
+            progress = if (pl.duration > 0) (pl.currentPosition.toFloat() / pl.duration).coerceIn(0f, 1f) else 0f
+            delay(500)
         }
     }
     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, lift.toInt()) }

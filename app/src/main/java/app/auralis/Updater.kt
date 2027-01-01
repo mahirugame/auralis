@@ -46,12 +46,19 @@ object Updater {
             val tag = r.getString("tag_name")
             if (!Logic.isNewer(tag, best?.tag ?: installed)) continue
             val assets = r.getJSONArray("assets")
+            val candidates = mutableListOf<Triple<String, String, String?>>()
             for (j in 0 until assets.length()) {
                 val a = assets.getJSONObject(j)
+                val name = a.getString("name")
                 val url = a.getString("browser_download_url")
-                if (!a.getString("name").endsWith(".apk") || !url.startsWith("${Release.WEB}/releases/download/")) continue
-                best = Found(url, a.optString("digest").removePrefix("sha256:").takeIf { it.length == 64 }, tag, a.getString("name"))
-                break
+                if (!name.endsWith(".apk") || !url.startsWith("${Release.WEB}/releases/download/")) continue
+                val sha = a.optString("digest").removePrefix("sha256:").takeIf { it.length == 64 }
+                candidates.add(Triple(name, url, sha))
+            }
+            val pickedName = Logic.pickApkAssetName(Build.SUPPORTED_ABIS.toList(), candidates.map { it.first })
+            val picked = pickedName?.let { n -> candidates.firstOrNull { it.first == n } }
+            if (picked != null) {
+                best = Found(picked.second, picked.third, tag, picked.first)
             }
         }
         return best

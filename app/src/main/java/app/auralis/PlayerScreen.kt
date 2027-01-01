@@ -42,14 +42,33 @@ fun ArtworkImage(id: String?, stamp: String, size: Dp) {
     }
 }
 
-/** サービスが保存した終了時刻を毎秒読む */
+/** サービスが保存した終了時刻を変化時のみ監視し、作動中だけ1秒ごとに更新する */
 @Composable
 fun SleepStatus() {
     val ctx = LocalContext.current
     val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
     fun label() = Logic.sleepLabel(p.getLong("sleepWall", 0) - System.currentTimeMillis(), p.getBoolean("slept", false))
     var text by remember { mutableStateOf(label()) }
-    LaunchedEffect(Unit) { while (true) { text = label(); delay(1000) } }
+    var sleepWall by remember { mutableLongStateOf(p.getLong("sleepWall", 0)) }
+    DisposableEffect(p) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == null || k == "sleepWall" || k == "slept") {
+                sleepWall = p.getLong("sleepWall", 0)
+                text = label()
+            }
+        }
+        sleepWall = p.getLong("sleepWall", 0)
+        text = label()
+        p.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    LaunchedEffect(sleepWall) {
+        while (sleepWall > System.currentTimeMillis()) {
+            text = label()
+            delay(1000)
+        }
+        text = label()
+    }
     Text(text, color = if ("作動中" in text) StatusColors.info else MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
@@ -59,9 +78,26 @@ fun SeekBar(player: MediaController?) {
     var pos by remember { mutableFloatStateOf(0f) }
     var len by remember { mutableFloatStateOf(1f) }
     var drag by remember { mutableStateOf(false) }
-    LaunchedEffect(player) {
-        while (true) {
-            player?.let { len = it.duration.coerceAtLeast(1).toFloat(); if (!drag) pos = it.currentPosition.toFloat() }
+    var active by remember(player) { mutableStateOf(player?.isPlaying == true) }
+    DisposableEffect(player) {
+        fun sync() {
+            player?.let {
+                active = it.isPlaying
+                len = it.duration.coerceAtLeast(1).toFloat()
+                if (!drag) pos = it.currentPosition.toFloat()
+            }
+        }
+        sync()
+        val listener = object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) { sync() }
+        }
+        player?.addListener(listener)
+        onDispose { player?.removeListener(listener) }
+    }
+    LaunchedEffect(player, active, drag) {
+        while (active && !drag && player != null) {
+            len = player.duration.coerceAtLeast(1).toFloat()
+            pos = player.currentPosition.toFloat()
             delay(500)
         }
     }

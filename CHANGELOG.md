@@ -1,4 +1,12 @@
 # 更新履歴
+## 0.5-beta (versionCode 13)
+- 改善: リリースビルドで R8 コード圧縮・難読化とリソース縮小（`isMinifyEnabled` / `isShrinkResources`）を有効化し、Manifest 登録クラス・Shizuku リフレクション（`newProcess`）・自作 JNI（`app.auralis.Usb`）・FFmpegKit を保持する `app/proguard-rules.pro` を追加しました。機能削除はありません（実機未検証）
+- 改善: FFmpegKit を `ffmpeg-kit-main-full-16kb:6.1.4` から音声再生・解析に必要なデコーダ・フォーマットを保持した `ffmpeg-kit-main-min-16kb:6.1.4`（LGPL-3.0、全4 ABI・36 `.so` が 16KB アライメント適合）へ切り替えました。`libavdevice*.so` の `PLATFORM_hid_*` 未解決シンボルが0件となり `LIBAVDEVICE_60` の15シンボルを公開するため最小スタブ置換を撤去し、`app/src/main/res/raw/keep.xml` でライセンス文書3件を保持しています（実機未検証）
+- 改善: BG再生の安定化とゲーム併用対策として、既定OFFの「ゲーム併用（AudioFocusを無視）」設定を追加し、既定PCMバッファを500–1,500ms（大きいバッファ時は2,000ms）へ拡大しました。あわせて `usb.c` のロック保持短縮・`UsbSink` の設定値キャッシュ・`log()`/`save()`/`dsp()` のメインスレッド負荷軽減を行いました（実機未検証）
+- 改善: 再生開始ラグ削減として、選択曲のみ先行して `prepare()`/`play()` し前後キュー追加と `MediaStore` 名前解決を後追い・非同期化しました。あわせて `DsdSource` の ALAC 判定を MP4 トップレベル `moov` ボックス走査（`mdat` スキップ・上限2MB）へ変更し、FIR テーブルキャッシュ・バッファ再利用を行いました（実機未検証）
+- 改善: メモリ・UI軽量化として、`usb.c` の約8.8MBバッファを再生開始/終了時の動的確保・解放へ変更し、`Library.kt` の `remember` 整理、`ArtworkRepository.kt` の `trim()` 走査間引き、`Chrome.kt`/`PlayerScreen.kt`/`MainActivity.kt` の不要な定期ポーリング削減を行いました（実機未検証）
+- 改善: 今後の ABI 分割配布（`-PabiSplit=true`、今回は既定の `false` で universal APK 1本のみ生成）に先立ち、アプリ内アップデーター（`Updater.kt` / `Logic.pickApkAssetName`）が端末の `Build.SUPPORTED_ABIS` に一致する APK を優先選択し、一致しない場合はユニバーサル APK へフォールバックするよう対応しました
+- 改善: `tools/check_apk.sh` に R8 後の主要クラス・Shizuku リフレクション文字列・収録 ABI・ライセンス文書件数・`libavdevice*.so` の `LIBAVDEVICE_60` シンボル／`PLATFORM_hid_` 未解決0件・全 `.so` の16KB LOAD アライメント検査を追加し、`gradle.properties` で並列ビルドとビルドキャッシュを有効化しました
 ## 0.4.6-beta (versionCode 12)
 - 修正: GitHub CI のエミュレータテストで失敗していた `SmokeTest.kt`（`playsWithDirectSetting`）の期待値を、0.4.5-beta の float 出力安全仕様（`usb=false` のときは `direct=true` でも非 float、`float=true` 明示時は `32bit float`、OFF 復帰時は非 float）に合わせて更新しました。アプリ本体の機能変更はありません
 ## 0.4.5-beta (versionCode 11)
