@@ -71,11 +71,12 @@ class UpdateService : Service() {
                 currentText = "インストールの準備中… $tag"
                 updateNotification(currentText, ongoing = true)
                 val text = withContext(Dispatchers.IO) { Updater.install(applicationContext, file) }
+                if (text.startsWith("インストール失敗:")) runCatching { file.delete() }
                 UpdateJob.finish(text, true)
                 currentText = "更新の準備ができました $tag"
                 updateNotification(currentText, ongoing = false)
             } catch (e: Exception) {
-                UpdateJob.finish("中止しました: ${e.message}", false)
+                UpdateJob.finish("中止しました: ${Logic.oneLineError(e.message)}", false)
                 currentText = "更新に失敗しました $tag"
                 updateNotification(currentText, ongoing = false)
             } finally {
@@ -161,7 +162,7 @@ class UpdateService : Service() {
                 ContextCompat.startForegroundService(ctx, i)
                 true
             } catch (e: Exception) {
-                UpdateJob.finish("中止しました: ${e.message}", false)
+                UpdateJob.finish("中止しました: ${Logic.oneLineError(e.message)}", false)
                 false
             }
         }

@@ -22,6 +22,8 @@ static int acn = -1, ifn, frame, rate, pps, maxp, sub, ch, raw; static double fp
 static int devres; static _Atomic int mono2; static uint32_t seed = 1;
 static int lens[NX], threaded, dop, phase; static _Atomic int errors;
 static _Atomic int broken; static size_t verified; static int prevs[2], jumps[2], seen;
+/* セッション開始(start_ex)からの累積アンダーラン回数（曲切替・シーク直後の不足も含む） */
+static _Atomic unsigned long long underruns;
 static void free_buffers(void) {
     free(ring); ring = NULL;
     for (int i = 0; i < NX; i++) { free(buf[i]); buf[i] = NULL; }
@@ -49,6 +51,7 @@ static int guard(int32_t v) {
 /* n フレーム分を作る。不足分は無音。DoPは無音も含めてマーカーをここで付け直す */
 static size_t fill(unsigned char *d, size_t n) {
     size_t have = (!ring || broken) ? 0 : (verified - rd) / frame, take = paused ? 0 : have < n ? have : n;
+    if (!paused && !broken && ring && have < n) atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
     size_t bytes = take * frame;
     if (bytes > 0) {
         size_t pos = rd & RING_MASK;
@@ -244,6 +247,7 @@ static int start_ex(int fd, int hz, int channels, int bits, int mode, int is_mon
     if (!alloc_buffers()) { pthread_mutex_unlock(&mx); err = -4; goto fail1; }
     mono2 = is_mono2;
     rd = wr = 0; verified = 0; seen = jumps[0] = jumps[1] = 0; played = 0; paused = 1; run = 1; active = 0; broken = 0;
+    atomic_store_explicit(&underruns, 0, memory_order_relaxed);
     pthread_mutex_unlock(&mx);
     for (int i = 0; i < NX && !broken; i++) {
         if (!(xf[i] = libusb_alloc_transfer(NP))) { broken = 1; break; }
@@ -295,6 +299,9 @@ J(void, flush)(JNIEnv *e, jobject o) {
 }
 J(jlong, played)(JNIEnv *e, jobject o) {
     pthread_mutex_lock(&mx); long long v = played; pthread_mutex_unlock(&mx); return v;
+}
+J(jlong, underruns)(JNIEnv *e, jobject o) {
+    return (jlong)atomic_load_explicit(&underruns, memory_order_relaxed);
 }
 J(jboolean, pending)(JNIEnv *e, jobject o) {
     pthread_mutex_lock(&mx);

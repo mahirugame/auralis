@@ -7,14 +7,35 @@ val msettingsStore = System.getenv("MSETTINGS_RELEASE_STORE")
 val msettingsStorePassword = System.getenv("MSETTINGS_RELEASE_STORE_PASSWORD")
 val msettingsKeyAlias = System.getenv("MSETTINGS_RELEASE_KEY_ALIAS")
 val msettingsKeyPassword = System.getenv("MSETTINGS_RELEASE_KEY_PASSWORD")
+// -PreleaseStrict=true のときは署名環境変数4点の欠落・空文字・鍵ファイル不在で即失敗させる
+val releaseStrict = providers.gradleProperty("releaseStrict").map(String::toBoolean).getOrElse(false)
+if (releaseStrict) {
+    val missing = buildList {
+        if (msettingsStore.isNullOrBlank()) add("MSETTINGS_RELEASE_STORE")
+        if (msettingsStorePassword.isNullOrBlank()) add("MSETTINGS_RELEASE_STORE_PASSWORD")
+        if (msettingsKeyAlias.isNullOrBlank()) add("MSETTINGS_RELEASE_KEY_ALIAS")
+        if (msettingsKeyPassword.isNullOrBlank()) add("MSETTINGS_RELEASE_KEY_PASSWORD")
+    }
+    if (missing.isNotEmpty()) {
+        throw GradleException("releaseStrict=true ですが署名環境変数が未設定です: ${missing.joinToString(", ")}")
+    }
+    if (!file(msettingsStore!!).isFile) {
+        throw GradleException("releaseStrict=true ですがキーストアファイルが見つかりません: $msettingsStore")
+    }
+}
+val hasReleaseSigning = !msettingsStore.isNullOrBlank() &&
+    !msettingsStorePassword.isNullOrBlank() &&
+    !msettingsKeyAlias.isNullOrBlank() &&
+    !msettingsKeyPassword.isNullOrBlank() &&
+    file(msettingsStore!!).isFile
 // -PabiSplit=true のときだけ ABI 分割 APK を生成する（既定 false で 0.5-beta 移行期間・エミュレーター CI 互換を維持）
 val enableAbiSplit = providers.gradleProperty("abiSplit").map(String::toBoolean).getOrElse(false)
 // 次版リリースでは 14 に上げる（ABI 分割有効時は base * 10 + abiOffset -> 140..144 となり既存 13 から常に上書き可）
-val baseVersionCode = 13
+val baseVersionCode = 14
 
 android {
     namespace = "app.auralis"; compileSdk = 36
-    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = baseVersionCode; versionName = "0.5-beta"
+    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = baseVersionCode; versionName = "0.5.1-beta"
         // 注意: AGP では ndk.abiFilters と splits.abi を同時指定できないため排他にする
         if (!enableAbiSplit) {
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }
@@ -32,9 +53,9 @@ android {
     // app/debug.keystore を置いた場合だけ使う。無ければ通常のdebug鍵
     signingConfigs {
         getByName("debug") { val k = file("debug.keystore"); if (k.exists()) storeFile = k }
-        if (msettingsStore != null && msettingsStorePassword != null && msettingsKeyAlias != null && msettingsKeyPassword != null) {
+        if (hasReleaseSigning) {
             create("msettingsRelease") {
-                storeFile = file(msettingsStore); storePassword = msettingsStorePassword
+                storeFile = file(msettingsStore!!); storePassword = msettingsStorePassword
                 keyAlias = msettingsKeyAlias; keyPassword = msettingsKeyPassword
             }
         }
@@ -44,7 +65,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (msettingsStore != null && msettingsStorePassword != null && msettingsKeyAlias != null && msettingsKeyPassword != null)
+            if (hasReleaseSigning)
                 signingConfig = signingConfigs.getByName("msettingsRelease")
         }
     }

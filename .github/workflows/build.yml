@@ -9,7 +9,8 @@ jobs:
         with: { distribution: temurin, java-version: 17 }
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.11.1" }
-      - run: bash app/src/test/cpp/run.sh
+      - name: C++ USB stress tests (ASan/UBSan + TSan)
+        run: bash app/src/test/cpp/run.sh
       - run: gradle testDebugUnitTest lintDebug assembleDebug
       - run: unzip -l app/build/outputs/apk/debug/*.apk | grep "lib/" # 対応ABIの確認
       - run: bash tools/check_apk.sh app/build/outputs/apk/debug/app-debug.apk

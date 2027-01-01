@@ -14,6 +14,9 @@ import com.google.common.util.concurrent.Futures
 class PlaybackService : MediaSessionService() {
     companion object {
         @Volatile var running = false
+        @Volatile var uiVisible = false
+        @Volatile var playingHint = false
+        val audioTrackUnderruns = java.util.concurrent.atomic.AtomicLong(0L)
         /** 日付単位の自動確認が実行中かどうか（画面側と共有して二重確認を防ぐ） */
         val dailyCheckRunning = java.util.concurrent.atomic.AtomicBoolean(false)
         private val replayGainRegex = Regex("(?i)replaygain_track_gain[^-+0-9]*([-+]?[0-9.]+)")
@@ -23,6 +26,11 @@ class PlaybackService : MediaSessionService() {
     private lateinit var am: AudioManager
     private val prefs by lazy { getSharedPreferences("state", MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
+    private val prefetchExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "auralis-prefetch").apply { isDaemon = true } }
+    @Volatile private var lastPrefetchedId: String? = null
+    @Volatile private var stopping = false
+    private val deferredSave = Runnable { save() }
+    private var notifImmediateSent = false
     private var sleepAt = 0L
     private var ticks = 0
     private var fade = 1f
@@ -34,7 +42,7 @@ class PlaybackService : MediaSessionService() {
     private val notification by lazy { PlaybackNotification(this) { prefs.getBoolean("notifDetail", true) } }
     private val power by lazy { getSystemService(PowerManager::class.java) }
     private val changed = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
-        if (k == "notifDetail") onUpdateNotification(session, player.isPlaying)
+        if (k == "notifDetail") onUpdateNotification(session, playingHint)
         if (k == "restored" && prefs.getBoolean("restored", false)) { player.pause(); later() }
         if (k in setOf("direct", "usb", "float", "offload", "bigBuf", "dsdOut", "peqOn", "peqRev", "ignoreFocus")) later()
         else if (k != null && (k.startsWith("eq") || k == "rg")) dsp()
@@ -47,21 +55,23 @@ class PlaybackService : MediaSessionService() {
         val text = synchronized(logBuf) { logBuf.joinToString("\n") }
         prefs.edit().putString("log", text).apply()
     }
-    private fun log(m: String) {
+    private fun log(m: String, important: Boolean = false) {
+        // BG再生中のログ文字列生成・IPC（getStreamVolume）・不要な書き込みを抑止する
+        if (!uiVisible && !important) return
         val line = synchronized(logBuf) {
             if (!logLoaded) {
                 logLoaded = true
                 prefs.getString("log", "").orEmpty().lines().filter { it.isNotEmpty() }.take(100).forEach { logBuf.addLast(it) }
             }
             val t = logFmt.format(java.util.Date())
-            val entry = "$t $m play=${player.isPlaying} vol=${am.getStreamVolume(AudioManager.STREAM_MUSIC)} backend=${prefs.getString("backendNow", "-")} shizuku=${prefs.getString("shizuku", "-")}"
+            val entry = "$t $m play=$playingHint vol=${am.getStreamVolume(AudioManager.STREAM_MUSIC)} backend=${prefs.getString("backendNow", "-")} shizuku=${prefs.getString("shizuku", "-")}"
             logBuf.addFirst(entry)
             while (logBuf.size > 100) logBuf.removeLast()
             entry
         }
         if (line.isNotEmpty()) {
             handler.removeCallbacks(flushLog)
-            handler.postDelayed(flushLog, 2000)
+            handler.postDelayed(flushLog, if (uiVisible) 2000L else 10_000L)
         }
     }
     private fun renderers() = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
@@ -190,8 +200,38 @@ class PlaybackService : MediaSessionService() {
                 }
                 player.volume = Logic.effectiveGain(1f, fade, gain)
             }
-            if (++ticks % 15 == 0) save()
-            if (player.isPlaying && power.isInteractive) notification.refresh() // 画面が消えている間は更新しない
+            val saveEvery = if (uiVisible) 15 else 60
+            if (++ticks % saveEvery == 0) save()
+            if (playingHint && power.isInteractive) notification.refresh() // 画面が消えている間は更新しない
+            if (playingHint && player.mediaItemCount > 1) {
+                val nextIdx = player.nextMediaItemIndex
+                if (nextIdx != C.INDEX_UNSET && nextIdx in 0 until player.mediaItemCount) {
+                    val nextItem = player.getMediaItemAt(nextIdx)
+                    val nextId = nextItem.mediaId
+                    if (Logic.shouldPrefetchNext(player.currentPosition, player.duration, nextId, lastPrefetchedId)) {
+                        lastPrefetchedId = nextId
+                        val nextUri = nextItem.localConfiguration?.uri
+                        prefetchExecutor.execute {
+                            runCatching {
+                                Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
+                                if (!names.containsKey(nextId)) {
+                                    if (nextId.startsWith("file:")) nextUri?.lastPathSegment?.let { names[nextId] = it }
+                                    else if (nextUri != null && nextId.startsWith("content:")) {
+                                        contentResolver.query(nextUri, arrayOf("_display_name"), null, null, null)?.use { c ->
+                                            if (c.moveToFirst()) names[nextId] = c.getString(0) ?: ""
+                                        }
+                                    }
+                                }
+                                if (nextUri != null) {
+                                    contentResolver.openInputStream(nextUri)?.use { inp ->
+                                        inp.read(ByteArray(64 * 1024))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             handler.postDelayed(this, 1000)
         }
     }
@@ -240,10 +280,10 @@ class PlaybackService : MediaSessionService() {
             if (i.action != "app.auralis.USB" && (device == null || !Usb.isAudio(device))) return
             if (i.action == android.hardware.usb.UsbManager.ACTION_USB_DEVICE_DETACHED) {
                 if (Usb.device(c) != null) return
-                val was = player.playWhenReady; player.pause(); gate.onDisconnect(was); log("USB DAC切断")
+                val was = player.playWhenReady; player.pause(); gate.onDisconnect(was); log("USB DAC切断", important = true)
                 prefs.edit().remove("usbLost").putBoolean("usbActive", false).putString("usbState", "DAC切断").remove("backendNow").apply(); later()
             } else if (Usb.ready(c)) {
-                prefs.edit().remove("dsdBlock").apply(); log("USB DAC復帰"); later()
+                prefs.edit().remove("dsdBlock").putInt("usbReconnects", prefs.getInt("usbReconnects", 0) + 1).apply(); log("USB DAC復帰", important = true); later()
                 if (prefs.getBoolean("autoResume", false) && gate.wanted) {
                     val token = gate.arm() // 再構築の後に、他の操作がなければ再開
                     handler.postDelayed({ if (Usb.ready(this@PlaybackService) && gate.consume(token)) player.play() }, 1200)
@@ -272,13 +312,19 @@ class PlaybackService : MediaSessionService() {
     private val dateChanged = object : android.content.BroadcastReceiver() {
         override fun onReceive(c: android.content.Context, i: Intent) {
             if (i.action != Intent.ACTION_DATE_CHANGED) return
+            if (!uiVisible) {
+                prefs.edit().putBoolean("updateCheckDeferred", true).apply()
+                return
+            }
             if (!dailyCheckRunning.compareAndSet(false, true)) return
             try {
                 Thread {
                     try {
                         runCatching {
-                            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
-                            if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                            val nowMs = System.currentTimeMillis()
+                            val today = Logic.localDateKey(nowMs, java.util.TimeZone.getDefault().id)
+                            if (!Logic.isUpdateCooldownActive(prefs.getLong("updateCooldownUntil", 0L), nowMs) &&
+                                Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
                                 val found = Updater.check(applicationContext, prefs.getBoolean("betaChannel", true))
                                 val doneAt = System.currentTimeMillis()
                                 val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
@@ -344,6 +390,15 @@ class PlaybackService : MediaSessionService() {
                     .putString("out", "${config.sampleRate}Hz $enc")
                     .putString("backendNow", Logic.backend(config.offload, capable)).apply()
             }
+            override fun onAudioUnderrun(
+                eventTime: androidx.media3.exoplayer.analytics.AnalyticsListener.EventTime,
+                bufferSize: Int,
+                bufferSizeMs: Long,
+                elapsedSinceLastFeedMs: Long
+            ) {
+                val count = audioTrackUnderruns.incrementAndGet()
+                prefs.edit().putLong("atUnderruns", count).apply()
+            }
         })
         val ids = prefs.getString("queue", "").orEmpty().split(",").filter { it.isNotEmpty() }
         if (ids.isNotEmpty()) {
@@ -384,10 +439,19 @@ class PlaybackService : MediaSessionService() {
             override fun onEvents(p: Player, e: Player.Events) {
                 if (!::session.isInitialized) return
                 if (e.containsAny(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED)) session.setCustomLayout(PlaybackNotification.buttons(p))
-                if (e.containsAny(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
-                        Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) notification.refresh()
+                val alreadySent = notifImmediateSent
+                notifImmediateSent = false
+                val needsExtra = e.containsAny(Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED, Player.EVENT_REPEAT_MODE_CHANGED,
+                    Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)
+                if (needsExtra || (!alreadySent && e.containsAny(Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED))) {
+                    if (!stopping) notification.refresh(immediate = true)
+                }
             }
-            override fun onIsPlayingChanged(isPlaying: Boolean) = save()
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playingHint = isPlaying
+                handler.removeCallbacks(deferredSave)
+                handler.post(deferredSave)
+            }
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED || reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK) {
                     gate.onUserRequest()
@@ -411,10 +475,16 @@ class PlaybackService : MediaSessionService() {
                 if (state == Player.STATE_ENDED) { save() } // 終了後もサービスは残す（次曲・再開・通知操作を止めない）
             }
             override fun onPlayWhenReadyChanged(on: Boolean, reason: Int) {
+                if (on) resumeFromStop()
+                playingHint = Logic.notifPlaying(on, player.playbackState, Player.STATE_ENDED)
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) gate.onUserRequest()
-                if (on) prefs.edit().remove("slept").apply(); log("playWhenReady=$on reason=$reason") }
+                if (::session.isInitialized && !stopping) { notifImmediateSent = true; notification.refresh(immediate = true) }
+                if (on) prefs.edit().remove("slept").apply()
+                log("playWhenReady=$on reason=$reason")
+            }
             override fun onPlayerError(error: PlaybackException) {
-                log("再生エラー ${error.errorCodeName}")
+                prefs.edit().putString("lastError", Logic.oneLineError(error.errorCodeName)).apply()
+                log("再生エラー ${error.errorCodeName}", important = true)
                 // 偽装ファイル等で再生エラーが起きてもアプリが落ちないよう、全体を例外安全にする。
                 // 処理中の同期例外（キュー構築・通知等）で落ちるとクラッシュループになるため、
                 // 最終手段としてプレイヤーを停止し、保存済みキューから失敗曲を確実に外す。
@@ -497,14 +567,18 @@ class PlaybackService : MediaSessionService() {
             .setCallback(object : MediaSession.Callback {
             override fun onConnect(s: MediaSession, c: MediaSession.ControllerInfo): MediaSession.ConnectionResult {
                 val b = MediaSession.ConnectionResult.AcceptedResultBuilder(s)
-                if (c.packageName == packageName) b.setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
-                        .add(SessionCommand("sleep", Bundle.EMPTY)).add(SessionCommand("next", Bundle.EMPTY)).add(SessionCommand("ready", Bundle.EMPTY))
-                        .add(SessionCommand(PlaybackNotification.SHUFFLE, Bundle.EMPTY)).add(SessionCommand(PlaybackNotification.REPEAT, Bundle.EMPTY)).build())
+                val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                    .add(SessionCommand(PlaybackNotification.STOP, Bundle.EMPTY))
+                if (c.packageName == packageName) cmds
+                    .add(SessionCommand("sleep", Bundle.EMPTY)).add(SessionCommand("next", Bundle.EMPTY)).add(SessionCommand("ready", Bundle.EMPTY))
+                    .add(SessionCommand(PlaybackNotification.SHUFFLE, Bundle.EMPTY)).add(SessionCommand(PlaybackNotification.REPEAT, Bundle.EMPTY))
+                b.setAvailableSessionCommands(cmds.build())
                 return b.build()
             }
             override fun onCustomCommand(s: MediaSession, c: MediaSession.ControllerInfo, cmd: SessionCommand, args: Bundle) =
                 Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS)).also {
+                    if (cmd.customAction == PlaybackNotification.STOP) { stopCompletely(); return@also }
+                    if (cmd.customAction in setOf(PlaybackNotification.SHUFFLE, PlaybackNotification.REPEAT, "ready", "next")) resumeFromStop()
                     if (toggle(cmd.customAction)) return@also
                     if (cmd.customAction == "ready") { prepareExternal(); return@also }
                     if (cmd.customAction == "next") { insertNext(args.getStringArrayList("ids").orEmpty()); return@also }
@@ -700,7 +774,7 @@ class PlaybackService : MediaSessionService() {
         }.start()
     }
     private fun playSilentTrack() {
-        if (player.isPlaying || am.isMusicActive) return
+        if (playingHint || am.isMusicActive) return
         // Androidは最後に音を出したアプリへメディアキーを送る。無音を0.5秒だけ出す
         runCatching {
             silentTrack?.let { runCatching { it.release() } }; silentTrack = null
@@ -720,6 +794,47 @@ class PlaybackService : MediaSessionService() {
         }.onFailure { log("メディアキー登録に失敗 $it") }
     }
 
+    /** 通知の「×」ボタン等から再生停止・通知消去・サービス終了まで完全停止する */
+    private fun stopCompletely() {
+        stopping = true
+        notification.suppressed = true
+        playingHint = false
+        log("完全停止ボタン押下", important = true)
+        save()
+        gate.onUserRequest()
+        player.playWhenReady = false
+        player.pause()
+        player.stop()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(android.app.NotificationManager::class.java).cancel(PlaybackNotification.ID)
+        stopSelf()
+    }
+
+    private var lastDismissRepostMs = 0L
+
+    /** onDestroy() 前に再度再生/操作された際に通知抑制フラグを確実に復帰させる */
+    private fun resumeFromStop() {
+        stopping = false
+        notification.suppressed = false
+        lastDismissRepostMs = 0L
+    }
+
+    /** getForegroundService 経由の起動（Android 14+ の5秒制約）を満たす */
+    private fun satisfyForegroundContract(keepForeground: Boolean) {
+        if (!::session.isInitialized) return
+        val n = notification.buildCurrent(session) ?: return
+        runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                startForeground(PlaybackNotification.ID, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(PlaybackNotification.ID, n)
+            }
+            if (!keepForeground) {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            }
+        }
+    }
+
     /** 通知のランダム/リピート。順番はアプリ内と同じ OFF→1曲→全曲 */
     private fun toggle(action: String?): Boolean {
         when (action) {
@@ -727,12 +842,61 @@ class PlaybackService : MediaSessionService() {
             PlaybackNotification.REPEAT -> player.repeatMode = (player.repeatMode + 1) % 3
             else -> return false
         }
+        if (::session.isInitialized) notification.refresh(immediate = true)
         return true
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            PlaybackNotification.STOP -> {
+                stopCompletely()
+                return START_NOT_STICKY
+            }
+            PlaybackNotification.DISMISSED -> {
+                val now = android.os.SystemClock.elapsedRealtime()
+                val playing = Logic.notifPlaying(player.playWhenReady, player.playbackState, Player.STATE_ENDED)
+                if (!Logic.shouldRepostDismissedNotification(
+                        stopping = stopping,
+                        suppressed = notification.suppressed,
+                        playing = playing,
+                        hasMedia = player.mediaItemCount > 0,
+                        nowMs = now,
+                        lastRepostMs = lastDismissRepostMs
+                    )) {
+                    return if (stopping || notification.suppressed) START_NOT_STICKY else START_STICKY
+                }
+                lastDismissRepostMs = now
+                log("再生中の通知スワイプ消去を検知→即再表示")
+                satisfyForegroundContract(keepForeground = true)
+                if (::session.isInitialized) notification.refresh(immediate = true)
+                return START_STICKY
+            }
+            PlaybackNotification.PLAY_PAUSE -> {
+                resumeFromStop()
+                gate.onUserRequest()
+                player.toggle()
+                satisfyForegroundContract(keepForeground = player.playWhenReady && player.mediaItemCount > 0)
+                return START_STICKY
+            }
+            PlaybackNotification.NEXT -> {
+                resumeFromStop()
+                gate.onUserRequest()
+                player.seekToNext()
+                satisfyForegroundContract(keepForeground = player.playWhenReady && player.mediaItemCount > 0)
+                return START_STICKY
+            }
+            PlaybackNotification.PREV -> {
+                resumeFromStop()
+                gate.onUserRequest()
+                player.seekToPrevious()
+                satisfyForegroundContract(keepForeground = player.playWhenReady && player.mediaItemCount > 0)
+                return START_STICKY
+            }
+        }
+        if (intent?.action != null) resumeFromStop()
         if (toggle(intent?.action)) return START_STICKY
         if (intent?.action == PlaybackNotification.SEEK) {
             if (player.duration > 0) player.seekTo(player.duration * intent.getIntExtra("at", 0) / 1000)
+            if (::session.isInitialized) notification.refresh(immediate = true)
             return START_STICKY
         }
         return super.onStartCommand(intent, flags, startId)
@@ -743,8 +907,16 @@ class PlaybackService : MediaSessionService() {
     // スワイプで消されても再生中なら継続
     override fun onTaskRemoved(rootIntent: Intent?) { if (!player.playWhenReady) stopSelf() }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // UI用アートワークキャッシュのみ退避し、再生処理は維持する
+        ArtworkRepository.trimMemory(level)
+        DsdSource.evictPcm32CacheOnTrim(applicationContext, level)
+    }
+
     override fun onDestroy() {
         running = false
+        prefetchExecutor.shutdownNow()
         if (synchronized(logBuf) { logLoaded }) flushLog.run()
         save(); handler.removeCallbacksAndMessages(null); am.unregisterAudioDeviceCallback(devices)
         silentTrack?.let { runCatching { it.release() } }; silentTrack = null

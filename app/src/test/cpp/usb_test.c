@@ -96,6 +96,7 @@ static void *flusher_stress(void *p) {
     (void)p;
     while (!stress_stop) {
         CALL(flush)(&env, 0);
+        (void)CALL(underruns)(&env, 0);
         usleep(50);
     }
     return NULL;
@@ -145,6 +146,24 @@ int main(void) {
       pthread_mutex_lock(&q_mx); struct libusb_transfer *t = q[0]; q[0] = NULL; cancelled[0] = 0; pthread_mutex_unlock(&q_mx);
       t->status = LIBUSB_TRANSFER_COMPLETED; t->callback(t);
       assert(t->buffer[0] == 0 && t->buffer[1] == 1 && t->buffer[2] == 2 && t->buffer[3] == 3); }
+    /* アンダーランカウンタ: paused中・十分ありでは増えず、不足時のみ増加する */
+    { reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
+      assert(CALL(underruns)(&env, 0) == 0);
+      unsigned char o[64];
+      paused = 1; pthread_mutex_lock(&mx); fill(o, 4); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 0);
+      unsigned char pcm[64] = {0}; for (int k = 0; k < 64; k += 4) { pcm[k+1] = 1; pcm[k+2] = 2; pcm[k+3] = 3; }
+      /* guard を通す十分な正弦波データを入れる */
+      static int16_t sine[4096]; for (int k = 0; k < 4096; k++) sine[k] = (int16_t)(sinf((float)k / 20.0f) * 20000);
+      size = sizeof sine; assert(CALL(write)(&env, 0, sine, 0, sizeof sine, 2, 0, 1) == sizeof sine);
+      paused = 0; pthread_mutex_lock(&mx); assert(fill(o, 4) == 4); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 0);
+      CALL(flush)(&env, 0);
+      pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 1);
+      pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 2);
+      stop(); }
     /* フルスピードUAC1: 48kHz/16bitで192バイト、44.1kHzで180バイトちょうど */
     speed = LIBUSB_SPEED_FULL;
     reset(0); eps[0].wMaxPacketSize = 192; assert(start(3, 48000, 2, 16, 0) == 2);
@@ -241,6 +260,7 @@ int main(void) {
       for (int round = 0; round < 40; round++) {
           reset(1);
           assert(start(3, 96000, 2, 24, 0) == 4);
+          (void)CALL(underruns)(&env, 0);
           usleep(200 + (round % 5) * 150);
           stop();
           assert(!h && !ring && allocs == frees);

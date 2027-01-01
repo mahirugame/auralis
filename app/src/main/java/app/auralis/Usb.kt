@@ -18,6 +18,7 @@ object Usb {
     external fun pause(p: Boolean)
     external fun flush()
     external fun played(): Long
+    external fun underruns(): Long
     external fun pending(): Boolean
     external fun write(b: ByteBuffer, off: Int, len: Int, width: Int, isFloat: Boolean, gain: Float): Int
 
@@ -133,7 +134,7 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         // 安全のため初期値は-30dB。0dBでビット一致
         val gain = if (dsd != 0) 1f else volume * Logic.dbToGain(db)
         val n = Usb.write(buffer, buffer.position(), buffer.remaining(), width, false, gain.coerceIn(0f, 1f))
-        if (n < 0) { prefs.edit().putBoolean("usbLost", true).apply(); throw IllegalStateException("USB closed ($n)") }
+        if (n < 0) { prefs.edit().putBoolean("usbLost", true).putString("lastError", Logic.oneLineError("USB closed ($n)")).apply(); throw IllegalStateException("USB closed ($n)") }
         buffer.position(buffer.position() + n)
         return !buffer.hasRemaining()
     }

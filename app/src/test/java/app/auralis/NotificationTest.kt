@@ -21,4 +21,19 @@ class NotificationTest {
         assertEquals("なし（この曲で終わり）", Logic.nextText(false, null))
     }
     @Test fun oldApiKeyIsNotRestored() { assertEquals(false, Logic.restorable("driveKey")); assertEquals(true, Logic.restorable("cap")) }
+    @Test fun dismissedNotificationRepostGuard() {
+        // 再生中・曲あり・非停止中なら即再表示
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        // ×完全停止中(stopping / suppressed)は再表示しない
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = true, suppressed = false, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = true, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        // 一時停止中・曲なしは再表示しない
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = false, nowMs = 5_000L, lastRepostMs = 0L))
+        // 1秒以内の連続消去はループ再表示を防止
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 5_999L, lastRepostMs = 5_000L))
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 6_000L, lastRepostMs = 5_000L))
+        // 時計巻き戻り時は固着せず再表示できる
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 100L, lastRepostMs = 5_000L))
+    }
 }

@@ -18,6 +18,22 @@ import kotlin.math.*
 class DsdSource(private val ctx: Context, private val normal: DataSource) : BaseDataSource(false) {
     companion object {
         fun factory(ctx: Context) = DataSource.Factory { DsdSource(ctx, DefaultDataSource(ctx, true)) }
+        @Volatile var activePcm32Name: String? = null
+        fun trimPcm32Cache(ctx: Context, excludeName: String? = activePcm32Name, maxCount: Int = 4, maxTotalBytes: Long = 512L * 1024 * 1024) {
+            val files = ctx.cacheDir.listFiles { f ->
+                f.isFile && f.name.startsWith("pcm32_") && !f.name.startsWith("pcm32_tmp_") && !f.name.startsWith("pcm32_in_") && f.name != excludeName
+            } ?: return
+            val entries = files.map { Triple(it.name, it.lastModified(), it.length()) }
+            val toDelete = Logic.selectCacheFilesToDelete(entries, maxCount = maxCount, maxTotalBytes = maxTotalBytes).toSet()
+            files.forEach { if (it.name in toDelete) it.delete() }
+        }
+        /** onTrimMemory 連動で未使用の pcm32_ 一時変換 WAV キャッシュを縮小する */
+        fun evictPcm32CacheOnTrim(ctx: Context, level: Int) {
+            when (Logic.artworkTrimAction(level)) {
+                1 -> trimPcm32Cache(ctx, activePcm32Name, maxCount = 2, maxTotalBytes = 256L * 1024 * 1024)
+                2 -> trimPcm32Cache(ctx, activePcm32Name, maxCount = 0, maxTotalBytes = 0L)
+            }
+        }
         private val ALAC_BYTES = byteArrayOf('a'.code.toByte(), 'l'.code.toByte(), 'a'.code.toByte(), 'c'.code.toByte())
         private const val MOOV_CHUNK_BYTES = 65_536
         private const val MOOV_MAX_SCAN_BYTES = 2 * 1024 * 1024L
@@ -180,9 +196,10 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
 
     /** 初回だけ全体をWAVへ変換してキャッシュする */
     private fun convert(src: Uri, size: Long, dst: Boolean): Uri {
-        val out = java.io.File(ctx.cacheDir, "pcm32_${src.toString().hashCode()}_$size.wav")
+        val out = java.io.File(ctx.cacheDir, "pcm32_${Logic.cacheHash(src.toString())}_$size.wav")
+        activePcm32Name = out.name
         if (!out.exists()) {
-            ctx.cacheDir.listFiles { f -> f.name.startsWith("pcm32_") && !f.name.startsWith("pcm32_tmp_") }?.sortedByDescending { it.lastModified() }?.drop(4)?.forEach { it.delete() }
+            trimPcm32Cache(ctx, out.name)
             ctx.cacheDir.listFiles { f -> Logic.isStaleDsdTemp(f.name, System.currentTimeMillis() - f.lastModified()) }
                 ?.forEach { it.delete() } // 中断で残ったもの
             val tmp = java.io.File(ctx.cacheDir, "pcm32_tmp_${System.nanoTime()}.wav")
@@ -203,6 +220,7 @@ class DsdSource(private val ctx: Context, private val normal: DataSource) : Base
                     tmp.delete()
                     throw java.io.IOException("FFmpeg変換に失敗")
                 }
+                trimPcm32Cache(ctx, out.name)
             } catch (e: Exception) {
                 tmp.delete()
                 throw e

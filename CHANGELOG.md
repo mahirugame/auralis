@@ -1,4 +1,19 @@
 # 更新履歴
+## 0.5.1-beta (versionCode 14)
+- 修正: アプリ起動中にハードウェア音量ボタンで音量を変更した際、`setStreamVolume` に `AudioManager.FLAG_SHOW_UI` が渡されていなかったためシステム音量バーが表示されなくなる不具合を修正しました（音量上限 `cap%` の制限と USB PCM 音量の追随、および `ACTION_UP` 消費は維持。実機未検証）
+- 改善: 表示サイズを小さくしたときや横向き等で再生バーが右側に移動するワイド表示では、右側に拡大された再生画面（`PlayerScreen`）をそのまま常設表示するようにしました。狭い右ペインでも操作ボタン・下部アイコンがはみ出さないよう調整し、音量上限スライダーと全画面展開ボタン・安全な戻る操作・キュー表示に対応しています（実機未検証）
+- 改善: 意見報告画面で診断ログを添付したあと、ログの入力欄内に配置した `×` ボタンから一発でクリアできるようにしました（実機未検証）
+- 修正: 更新チェックが `api.github.com` の未認証レート制限等で `HTTP 403` になる問題に対し、認証トークンを使わずに `releases.atom` と `releases/download/<tag>/SHA256SUMS.txt` を主経路とする方式へ切り替えました。あわせて ETag / `If-None-Match` 条件付きキャッシュ、60秒メモリキャッシュ、`403`/`429` クールダウン制御、分かりやすいエラー文言、および更新ノート取得の Atom 主経路化（失敗時は取得不可案内を表示し表示済み記録しない方針を維持）を追加しました（実機未検証）
+- 改善: メディア通知の再生/停止・前後スキップボタン押下時の反映遅延を軽減しました。通知ボタンを `PlaybackService` 直送の `PendingIntent` に変更し、`EVENT_PLAY_WHEN_READY_CHANGED` 対応・`onPlayWhenReadyChanged` 先頭での即時通知更新・`save()` の後回し・通知チャンネル作成の初回1回化・アイコン/時計/`ongoing` 判定の統一を行いました（実機未検証）
+- 改善: `onTrimMemory` 連動のアートワークキャッシュ退避を追加しました。`TRIM_MEMORY_RUNNING_LOW` 等で UI 用画像キャッシュのみ解放し、再生処理は維持します（実機未検証）
+- 改善: バックグラウンド再生中の `log()` 文字列生成・`getStreamVolume` IPC・不要な `SharedPreferences` 書き込み頻度・日次更新通信を抑止し、復帰時へ寄せるようにしました（`log()` のメインスレッド `player.isPlaying` 依存を `playingHint` へ整理。実機未検証）
+- 追加: 「ゲーム併用（BG安定）」時の簡易診断1行コピーボタンを設定（「再生」・出力情報）に追加しました。出力経路・バッファ幅・AudioFocus設定・アンダーラン数（USB/`AudioTrack`）・USB再接続数・直近エラーを1行でコピーできます（実機未検証）
+- 改善: リリースビルドに `-PreleaseStrict=true`（`MSETTINGS_RELEASE_*` 4環境変数・鍵ファイル欠落時に即失敗）を追加し、`Updater.kt`/`UpdateService.kt` で検証/インストール失敗時の一時 APK 自動削除と1行エラー表示に対応しました（実機未検証）
+- 改善: 曲一覧のアートワークサムネを `Bitmap.Config.RGB_565` 化しメモリ使用量を抑えました。アプリ非表示中は通知用1枚以外の新規アートワークデコードを停止します（実機未検証）
+- 改善: `DsdSource.kt` の `pcm32_*.wav` 一時キャッシュに件数上限（4件）に加えて合計容量上限（512MB）トリムを追加しました（実機未検証）
+- 改善: 再生残り12秒以内で次曲のファイル名・先頭64KBをバックグラウンド I/O スレッド（`auralis-prefetch`）で軽量先読みするプリフェッチを追加しました（実機未検証）
+- 改善: `usb.c` に `_Atomic` アンダーランカウンタ（JNI `underruns()`）および `AudioTrack` の `onAudioUnderrun` 計測を追加し、`app/src/test/cpp/run.sh` と CI に ASan/UBSan + TSan 並列ストレステストを常設しました（実機未検証）
+- 追加: メディア通知に完全停止ボタン（`×`）を追加しました。押下で再生停止・通知消去・サービス終了まで行います。詳細通知では右上（標準の閉じた詳細通知では右端上部）に配置し、Android 13–16 の標準 `MediaStyle` 通知は OS 制約により右上固定配置不可のためカスタム操作ボタンとして提供します（実機未検証）
 ## 0.5-beta (versionCode 13)
 - 改善: リリースビルドで R8 コード圧縮・難読化とリソース縮小（`isMinifyEnabled` / `isShrinkResources`）を有効化し、Manifest 登録クラス・Shizuku リフレクション（`newProcess`）・自作 JNI（`app.auralis.Usb`）・FFmpegKit を保持する `app/proguard-rules.pro` を追加しました。機能削除はありません（実機未検証）
 - 改善: FFmpegKit を `ffmpeg-kit-main-full-16kb:6.1.4` から音声再生・解析に必要なデコーダ・フォーマットを保持した `ffmpeg-kit-main-min-16kb:6.1.4`（LGPL-3.0、全4 ABI・36 `.so` が 16KB アライメント適合）へ切り替えました。`libavdevice*.so` の `PLATFORM_hid_*` 未解決シンボルが0件となり `LIBAVDEVICE_60` の15シンボルを公開するため最小スタブ置換を撤去し、`app/src/main/res/raw/keep.xml` でライセンス文書3件を保持しています（実機未検証）

@@ -132,7 +132,7 @@ fun Library(vm: MainViewModel, shown: List<Song>, search: (String) -> Unit, togg
                                 ListItem({ Text(s.title, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, Modifier.combinedClickable(onLongClick = { flip(s.id) }) {
                                     if (vm.selected.isEmpty()) vm.play(list, i) else flip(s.id) },
                                     supportingContent = { Row { QualityBadge(vm.formats[s.id]); Text(s.artist, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) } },
-                                    leadingContent = { ArtworkImage(s.id, s.stamp, 56.dp) },
+                                    leadingContent = { ArtworkImage(s.id, s.stamp, 56.dp, thumbnail = true) },
                                     trailingContent = { Column(Modifier.padding(end = 4.dp), horizontalAlignment = androidx.compose.ui.Alignment.End) {
                                         Text(s.ext, style = MaterialTheme.typography.labelSmall)
                                         if (tab == "キュー") IconButton({ vm.player?.removeMediaItem(i); version++ }, Modifier.size(48.dp)) { Glyph(IconDelete, "削除", size = 28.dp) }
@@ -279,6 +279,23 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Text("※「ゲーム併用」は既定OFF。ONにすると他アプリ（ゲーム等）の音が鳴ってもAuralisが自動停止しません。既定PCMバッファは500–1,500ms（大きいバッファ時は2,000ms）。", style = MaterialTheme.typography.bodySmall)
             Text("※Direct向け出力がONでも「DAC direct出力を許可」がOFFのときは、本体出力へfloatを強制しません。Direct向け出力・float出力時はPEQ無効。", style = MaterialTheme.typography.bodySmall)
             Text("USB状態: ${p.getString("bitState", "-")}（EQ・ReplayGainはOFFに）。Offload/バッファ/ゲーム併用は再構築後に反映")
+            IconLabelButton({
+                val (minUs, maxUs) = Logic.pcmBufferUs(p.getBoolean("bigBuf", false))
+                val usbUr = runCatching { if (p.getBoolean("usbActive", false)) Usb.underruns() else 0L }.getOrDefault(0L)
+                val line = Logic.formatGameDiagLine(
+                    backend = (if (p.getBoolean("usbActive", false)) p.getString("usbState", null) else p.getString("backendNow", null)) ?: "-",
+                    bufMinMs = minUs / 1000,
+                    bufMaxMs = maxUs / 1000,
+                    ignoreFocus = p.getBoolean("ignoreFocus", false),
+                    usbUnderruns = usbUr,
+                    atUnderruns = p.getLong("atUnderruns", 0L),
+                    usbReconnects = p.getInt("usbReconnects", 0),
+                    lastError = p.getString("lastError", "").orEmpty()
+                )
+                ctx.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("auralis-diag", line))
+                toast(ctx, "1行診断をコピーしました")
+            }, IconCopy, "BG安定診断を1行コピー")
             var dim by remember(n) { mutableFloatStateOf(p.getInt("dimMin", 0).toFloat()) }
             Text("タイマー開始から${dim.toInt()}分後にアプリ音量を半分へ（0=しない）")
             Slider(dim, { dim = it; p.edit().putInt("dimMin", it.toInt()).apply() }, valueRange = 0f..120f)
@@ -378,6 +395,23 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             Text("接続中の出力機器: " + out.joinToString { "${it.productName}(type ${it.type})" })
             Text("直近の読込: ${p.getString("mode", "-")}\nソース: ${p.getString("src", "-")}\n方式: Media3 / Android標準出力")
             IconLabelButton({ n++ }, IconRefresh, "表示を更新")
+            IconLabelButton({
+                val (minUs, maxUs) = Logic.pcmBufferUs(p.getBoolean("bigBuf", false))
+                val usbUr = runCatching { if (p.getBoolean("usbActive", false)) Usb.underruns() else 0L }.getOrDefault(0L)
+                val line = Logic.formatGameDiagLine(
+                    backend = (if (p.getBoolean("usbActive", false)) p.getString("usbState", null) else p.getString("backendNow", null)) ?: "-",
+                    bufMinMs = minUs / 1000,
+                    bufMaxMs = maxUs / 1000,
+                    ignoreFocus = p.getBoolean("ignoreFocus", false),
+                    usbUnderruns = usbUr,
+                    atUnderruns = p.getLong("atUnderruns", 0L),
+                    usbReconnects = p.getInt("usbReconnects", 0),
+                    lastError = p.getString("lastError", "").orEmpty()
+                )
+                ctx.getSystemService(android.content.ClipboardManager::class.java)
+                    .setPrimaryClip(android.content.ClipData.newPlainText("auralis-diag", line))
+                toast(ctx, "1行診断をコピーしました")
+            }, IconCopy, "1行診断をコピー")
             LongText("診断ログ", p.getString("log", "").orEmpty())
             }
         }

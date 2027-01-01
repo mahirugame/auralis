@@ -21,26 +21,54 @@ object ArtworkRepository {
     private val gate = Semaphore(3)
     private val writesSinceTrim = java.util.concurrent.atomic.AtomicInteger(0)
     private const val TRIM_INTERVAL = 32
+    @Volatile var uiVisible = true
 
-    fun cached(key: String): Bitmap? = memory.get(key)
+    private fun cacheKey(key: String, thumbnail: Boolean) = "$key:${if (thumbnail) "565" else "8888"}"
 
-    suspend fun load(ctx: Context, uri: Uri, key: String, px: Int): Bitmap? =
-        locks[(key.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
-            memory.get(key) ?: if (missing.get(key) == true) null else gate.withPermit {
+    fun trimMemory(level: Int) {
+        when (Logic.artworkTrimAction(level)) {
+            1 -> memory.trimToSize(memory.maxSize() / 2)
+            2 -> {
+                memory.evictAll()
+                missing.evictAll()
+            }
+        }
+    }
+
+    fun cached(key: String, thumbnail: Boolean = false): Bitmap? = memory.get(cacheKey(key, thumbnail))
+
+    suspend fun load(
+        ctx: Context,
+        uri: Uri,
+        key: String,
+        px: Int,
+        thumbnail: Boolean = false,
+        forNotification: Boolean = false
+    ): Bitmap? {
+        val ck = cacheKey(key, thumbnail)
+        // アプリ非表示中は通知用1枚以外の新規デコードを停止する
+        if (!uiVisible && !forNotification) return memory.get(ck)
+        return locks[(ck.hashCode() and Int.MAX_VALUE) % locks.size].withLock {
+            memory.get(ck) ?: if (missing.get(key) == true) null else gate.withPermit {
                 withContext(Dispatchers.IO) {
-                    runCatching { fetch(ctx, uri, key, px) }
-                        .onFailure { Log.w("Artwork", "取得失敗 $uri", it); missing.put(key, true) }.getOrNull()
-                        ?.also { memory.put(key, it) }
+                    if (!uiVisible && !forNotification) return@withContext null
+                    runCatching { fetch(ctx, uri, key, px, thumbnail) }
+                        // 一時的な IO/OOM/デコード失敗を永続 missing にすると復帰後も表示されなくなるため記録しない
+                        .onFailure { Log.w("Artwork", "取得失敗 $uri", it) }.getOrNull()
+                        ?.also { memory.put(ck, it) }
                 }
             }
         }
+    }
 
-    private fun fetch(ctx: Context, uri: Uri, key: String, px: Int): Bitmap? {
+    private fun fetch(ctx: Context, uri: Uri, key: String, px: Int, thumbnail: Boolean): Bitmap? {
         val dir = File(ctx.cacheDir, "art").apply { mkdirs() }
         val file = File(dir, Logic.fileName(key))
+        val config = if (thumbnail) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         if (file.exists()) {
             if (file.length() == 0L) { missing.put(key, true); return null }
-            BitmapFactory.decodeFile(file.path)?.let { return it }
+            val opts = BitmapFactory.Options().apply { inPreferredConfig = config }
+            BitmapFactory.decodeFile(file.path, opts)?.let { return it }
         }
         val r = MediaMetadataRetriever()
         val raw = try { r.setDataSource(ctx, uri); r.embeddedPicture } finally { r.release() }
@@ -48,7 +76,10 @@ object ArtworkRepository {
         if (raw != null) BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
         val bitmap = raw?.let {
             BitmapFactory.decodeByteArray(it, 0, it.size,
-                BitmapFactory.Options().apply { inSampleSize = Logic.sampleSize(bounds.outWidth, bounds.outHeight, px) })
+                BitmapFactory.Options().apply {
+                    inSampleSize = Logic.sampleSize(bounds.outWidth, bounds.outHeight, px)
+                    inPreferredConfig = config
+                })
         }
         if (raw != null && bitmap == null) error("画像が壊れている")
         file.outputStream().use { bitmap?.compress(Bitmap.CompressFormat.JPEG, 90, it) }

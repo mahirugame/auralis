@@ -26,13 +26,13 @@ import androidx.media3.session.MediaController
 import kotlinx.coroutines.delay
 
 @Composable
-fun ArtworkImage(id: String?, stamp: String, size: Dp) {
+fun ArtworkImage(id: String?, stamp: String, size: Dp, thumbnail: Boolean = false) {
     val ctx = LocalContext.current.applicationContext
     val px = with(LocalDensity.current) { size.roundToPx() }
     val key = "$id|$stamp|$px"
-    var bitmap by remember(key) { mutableStateOf(ArtworkRepository.cached(key)) }
-    LaunchedEffect(key) {
-        if (bitmap == null && id != null) mediaItem(id).localConfiguration?.let { bitmap = ArtworkRepository.load(ctx, it.uri, key, px) }
+    var bitmap by remember(key, thumbnail) { mutableStateOf(ArtworkRepository.cached(key, thumbnail)) }
+    LaunchedEffect(key, thumbnail) {
+        if (bitmap == null && id != null) mediaItem(id).localConfiguration?.let { bitmap = ArtworkRepository.load(ctx, it.uri, key, px, thumbnail = thumbnail) }
     }
     Box(Modifier.size(size).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant), Alignment.Center) {
         Crossfade(bitmap, label = "art") {
@@ -115,44 +115,60 @@ fun SeekBar(player: MediaController?) {
 }
 
 @Composable
-fun PlayerScreen(vm: MainViewModel) {
+fun PlayerScreen(vm: MainViewModel, embedded: Boolean = false, paneWidthDp: Int = 0) {
     val pl = vm.player
     var rev by remember { mutableIntStateOf(0) }
     var queue by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val screen = LocalConfiguration.current
+    val compact = embedded && screen.screenHeightDp < 480
+    val effectivePaneWidth = if (paneWidthDp > 0) paneWidthDp else screen.screenWidthDp
+    val compactControls = embedded && effectivePaneWidth < 340
     DisposableEffect(pl) {
         val l = object : Player.Listener { override fun onEvents(player: Player, events: Player.Events) { rev++ } }
         pl?.addListener(l)
         onDispose { pl?.removeListener(l) }
     }
-    BackHandler { if (queue) queue = false else vm.showPlayer = false }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+    BackHandler(enabled = !embedded || queue) { if (queue) queue = false else vm.showPlayer = false }
+    val rootMod = if (embedded) Modifier.fillMaxSize().padding(if (compact) 4.dp else 8.dp)
+    else Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)
+    Column(rootMod) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
         Column(Modifier.fillMaxSize()) {
         if (queue) Queue(vm, rev)
-        else if (Logic.isWide(LocalConfiguration.current.screenWidthDp, LocalConfiguration.current.screenHeightDp)) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            Cover(vm, rev, Logic.artSize(LocalConfiguration.current.screenWidthDp, LocalConfiguration.current.screenHeightDp).dp)
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Panel { Controls(vm, rev) } }
+        else if (!embedded && Logic.isWide(screen.screenWidthDp, screen.screenHeightDp)) Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            Cover(vm, rev, Logic.artSize(screen.screenWidthDp, screen.screenHeightDp).dp, allowSwipeClose = true)
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { Panel { Controls(vm, rev, compactControls = false) } }
         } else Column(Modifier.widthIn(max = 640.dp).align(Alignment.CenterHorizontally).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            Cover(vm, rev, Logic.artSize(LocalConfiguration.current.screenWidthDp, LocalConfiguration.current.screenHeightDp).dp)
-            Panel { Controls(vm, rev) }
+            val artDp = if (embedded) Logic.embeddedPlayerArtSize(effectivePaneWidth, screen.screenHeightDp).dp
+            else Logic.artSize(screen.screenWidthDp, screen.screenHeightDp).dp
+            Cover(vm, rev, artDp, allowSwipeClose = !embedded)
+            Panel { Controls(vm, rev, compactControls = compactControls) }
         }
         }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-            IconButton({ vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconClose, "閉じる", size = 28.dp) }
-            IconButton({ vm.showEq = true }, Modifier.size(48.dp)) { Glyph(IconEq, "イコライザー", size = 28.dp) }
-            IconButton({ queue = !queue }, Modifier.size(48.dp)) { Glyph(IconQueue, if (queue) "再生画面" else "キュー", size = 28.dp) }
-            IconButton({ vm.tab = "設定"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconSettings, "設定", size = 28.dp) }
-            IconButton({ vm.tab = "就寝"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconMoon, "就寝", size = 28.dp) }
+            if (embedded) {
+                IconButton({ vm.showPlayer = true }, Modifier.weight(1f).height(48.dp)) { Glyph(IconOpen, "全画面で開く", size = if (compactControls) 24.dp else 28.dp) }
+            } else {
+                IconButton({ vm.showPlayer = false }, Modifier.weight(1f).height(48.dp)) { Glyph(IconClose, "閉じる", size = 28.dp) }
+            }
+            IconButton({ vm.showEq = true }, Modifier.weight(1f).height(48.dp)) { Glyph(IconEq, "イコライザー", size = if (compactControls) 24.dp else 28.dp) }
+            IconButton({ queue = !queue }, Modifier.weight(1f).height(48.dp)) {
+                Glyph(IconQueue, if (queue) "再生画面" else "キュー", size = if (compactControls) 24.dp else 28.dp,
+                    tint = if (queue) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            IconButton({ vm.tab = "設定"; if (!embedded) vm.showPlayer = false }, Modifier.weight(1f).height(48.dp)) { Glyph(IconSettings, "設定", size = if (compactControls) 24.dp else 28.dp) }
+            IconButton({ vm.tab = "就寝"; if (!embedded) vm.showPlayer = false }, Modifier.weight(1f).height(48.dp)) { Glyph(IconMoon, "就寝", size = if (compactControls) 24.dp else 28.dp) }
         }
     }
 }
 
 @Composable
-private fun Cover(vm: MainViewModel, rev: Int, size: Dp) {
+private fun Cover(vm: MainViewModel, rev: Int, size: Dp, allowSwipeClose: Boolean = true) {
     val id = remember(rev, vm.player) { vm.player?.currentMediaItem?.mediaId }
     var dragged by remember { mutableFloatStateOf(0f) }
-    Box(Modifier.swipeDownToClose { vm.showPlayer = false }.pointerInput(vm.player) {
+    val swipeClose = if (allowSwipeClose) Modifier.swipeDownToClose { vm.showPlayer = false } else Modifier
+    Box(swipeClose.pointerInput(vm.player) {
         detectHorizontalDragGestures(onDragStart = { dragged = 0f }, onDragEnd = {
             if (dragged < -120) vm.player?.seekToNext() else if (dragged > 120) vm.player?.seekToPrevious()
         }) { _, d -> dragged += d }
@@ -160,12 +176,26 @@ private fun Cover(vm: MainViewModel, rev: Int, size: Dp) {
 }
 
 @Composable
-private fun Controls(vm: MainViewModel, rev: Int) {
+private fun Controls(vm: MainViewModel, rev: Int, compactControls: Boolean = false) {
     val ctx = LocalContext.current
     val p = remember { ctx.getSharedPreferences("state", Context.MODE_PRIVATE) }
+    var cap by remember { mutableIntStateOf(p.getInt("cap", 100)) }
+    DisposableEffect(p) {
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+            if (k == null || k == "cap") cap = p.getInt("cap", 100)
+        }
+        cap = p.getInt("cap", 100)
+        p.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { p.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
     val pl = vm.player
     val item = remember(rev, pl) { pl?.currentMediaItem }
-    if (pl == null || item == null) { Text("再生中の曲はありません"); return }
+    if (pl == null || item == null) {
+        Text("再生中の曲はありません")
+        Spacer(Modifier.height(8.dp))
+        VolumeCapSlider(cap) { next -> cap = next; p.edit().putInt("cap", next).apply() }
+        return
+    }
     val song = vm.songs.firstOrNull { it.id == item.mediaId }
     val meta = pl.mediaMetadata
     var fav by remember(item.mediaId) { mutableStateOf(item.mediaId in p.getString("fav", "").orEmpty().split(",")) }
@@ -178,25 +208,32 @@ private fun Controls(vm: MainViewModel, rev: Int) {
     SignalPath()
     val isPlaying = pl.playWhenReady && pl.playbackState != Player.STATE_ENDED
     // 大きなトランスポート行: シャッフル / 前へ / 再生(中央・大きく) / 次へ / リピート。選択中は色と図形の両方で示す
+    val sideBtnW = if (compactControls) 44.dp else 48.dp
+    val sideBtnH = 48.dp
+    val sideIcon = if (compactControls) 22.dp else 28.dp
+    val skipBtn = if (compactControls) 48.dp else 56.dp
+    val skipIcon = if (compactControls) 28.dp else 36.dp
+    val playBtn = if (compactControls) 52.dp else 72.dp
+    val playIcon = if (compactControls) 30.dp else 44.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         val shuffleSource = rememberPressSource()
-        IconButton({ pl.shuffleModeEnabled = !pl.shuffleModeEnabled }, Modifier.size(48.dp).pressScale(shuffleSource), interactionSource = shuffleSource) {
+        IconButton({ pl.shuffleModeEnabled = !pl.shuffleModeEnabled }, Modifier.size(width = sideBtnW, height = sideBtnH).pressScale(shuffleSource), interactionSource = shuffleSource) {
             Box(Modifier.popOn(pl.shuffleModeEnabled)) {
-                Glyph(IconShuffle, "シャッフル" + if (pl.shuffleModeEnabled) "オン" else "オフ", size = 28.dp,
+                Glyph(IconShuffle, "シャッフル" + if (pl.shuffleModeEnabled) "オン" else "オフ", size = sideIcon,
                     tint = if (pl.shuffleModeEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         val prevSource = rememberPressSource()
-        IconButton({ pl.seekToPrevious() }, Modifier.size(56.dp).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = 36.dp) }
+        IconButton({ pl.seekToPrevious() }, Modifier.size(skipBtn).pressScale(prevSource), interactionSource = prevSource) { Glyph(IconPrev, "前へ", size = skipIcon) }
         val playSource = rememberPressSource()
-        Button({ pl.toggle() }, Modifier.size(72.dp).pressScale(playSource, 0.94f), interactionSource = playSource) { MorphIcon(if (isPlaying) IconPause else IconPlay, if (isPlaying) "一時停止" else "再生", tint = MaterialTheme.colorScheme.onPrimary, size = 44.dp) }
+        Button({ pl.toggle() }, Modifier.size(playBtn).pressScale(playSource, 0.94f), contentPadding = PaddingValues(0.dp), interactionSource = playSource) { MorphIcon(if (isPlaying) IconPause else IconPlay, if (isPlaying) "一時停止" else "再生", tint = MaterialTheme.colorScheme.onPrimary, size = playIcon) }
         val nextSource = rememberPressSource()
-        IconButton({ pl.seekToNext() }, Modifier.size(56.dp).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = 36.dp) }
+        IconButton({ pl.seekToNext() }, Modifier.size(skipBtn).pressScale(nextSource), interactionSource = nextSource) { Glyph(IconNext, "次へ", size = skipIcon) }
         val repeatSource = rememberPressSource()
-        IconButton({ pl.repeatMode = (pl.repeatMode + 1) % 3 }, Modifier.size(48.dp).pressScale(repeatSource), interactionSource = repeatSource) {
+        IconButton({ pl.repeatMode = (pl.repeatMode + 1) % 3 }, Modifier.size(width = sideBtnW, height = sideBtnH).pressScale(repeatSource), interactionSource = repeatSource) {
             Box(Modifier.popOn(pl.repeatMode)) {
                 MorphIcon(if (pl.repeatMode == Player.REPEAT_MODE_ONE) IconRepeatOne else IconRepeat,
-                    "リピート:" + listOf("オフ", "1曲", "全曲")[pl.repeatMode], size = 28.dp,
+                    "リピート:" + listOf("オフ", "1曲", "全曲")[pl.repeatMode], size = sideIcon,
                     tint = if (pl.repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -211,11 +248,24 @@ private fun Controls(vm: MainViewModel, rev: Int) {
     IconButton({ vm.tab = "設定"; vm.showPlayer = false }, Modifier.size(48.dp)) { Glyph(IconEq, "イコライザー設定", size = 28.dp) }
     SleepStatus()
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf(0, 30, 60, 90, 480).forEach { m -> SleepChip({ vm.sleep(m) }, if (m == 0) "解除" else "${m}分") } }
+    VolumeCapSlider(cap) { next -> cap = next; p.edit().putInt("cap", next).apply() }
     val out = ctx.getSystemService(AudioManager::class.java).getDevices(AudioManager.GET_DEVICES_OUTPUTS)
     val dsp = listOf("eqOn" to "GEQ", "peqOn" to "PEQ", "rg" to "ReplayGain", "direct" to "Direct向け(DSP無効)")
         .filter { p.getBoolean(it.first, false) }.joinToString { it.second }
     Text("接続機器: ${out.map { it.productName.toString() }.distinct().joinToString()}")
     Text("再生方式: ${p.getString("backendNow", "-")}\nDSP設定: ${dsp.ifEmpty { "OFF" }}")
+}
+
+@Composable
+private fun VolumeCapSlider(cap: Int, onChange: (Int) -> Unit) {
+    Text("音量上限 $cap%")
+    Slider(cap / 100f, { onChange((it * 100).toInt().coerceIn(0, 100)) },
+        colors = SliderDefaults.colors(thumbColor = MaterialTheme.colorScheme.primary,
+            activeTrackColor = MaterialTheme.colorScheme.primary,
+            inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            activeTickColor = MaterialTheme.colorScheme.primary,
+            inactiveTickColor = MaterialTheme.colorScheme.surfaceContainerHighest),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp))
 }
 
 fun Player.toggle() {

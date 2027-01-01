@@ -7,6 +7,7 @@
       <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" android:maxLines="1" android:ellipsize="end"/>
       <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info" android:maxLines="1" android:ellipsize="end"/>
     </LinearLayout>
+    <ImageButton android:id="@+id/stop" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="top|end" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_close" android:scaleType="centerInside" android:padding="14dp" android:contentDescription="停止して閉じる" android:layout_marginStart="8dp"/>
   </LinearLayout>
   <FrameLayout android:layout_width="match_parent" android:layout_height="28dp" android:layout_marginTop="2dp">
     <ProgressBar android:id="@+id/bar" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="6dp" android:minHeight="0dp" android:padding="0dp" android:progressDrawable="@drawable/notif_progress" android:max="1000" android:layout_gravity="center_vertical"/>

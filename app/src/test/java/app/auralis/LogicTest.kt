@@ -378,5 +378,404 @@ class LogicTest {
         // 0.5-beta は 0.4.6-beta / 0.4.7-beta より新しい版と判定されること
         assertEquals(true, Logic.isNewer("0.5-beta", "0.4.6-beta"))
         assertEquals(true, Logic.isNewer("0.5-beta", "0.4.7-beta"))
+        assertEquals(true, Logic.isNewer("0.5.1-beta", "0.5-beta"))
+        assertEquals("Auralis-0.5.1-beta.apk", Logic.pickApkAssetName(listOf("arm64-v8a"), listOf("Auralis-0.5.1-beta.apk")))
+    }
+    @Test fun sidePaneLayoutAndEmbeddedArtSize() {
+        // 狭い縦画面ではワイド表示にならず、表示縮小や横向きでは右ペインに拡大再生画面を常設表示する
+        assertEquals(false, Logic.showSidePlayer(412, 915))
+        assertEquals(true, Logic.showSidePlayer(600, 915))
+        assertEquals(true, Logic.showSidePlayer(915, 412))
+        assertEquals(260, Logic.sidePaneWidthDp(600))
+        assertEquals(366, Logic.sidePaneWidthDp(915))
+        assertEquals(420, Logic.sidePaneWidthDp(1400))
+        // ジャケットサイズは右ペイン幅(-32dp)と画面高さ(38%)の小さい方を [120, 320] に収める
+        assertEquals(228, Logic.embeddedPlayerArtSize(260, 915))
+        assertEquals(156, Logic.embeddedPlayerArtSize(366, 412))
+        assertEquals(120, Logic.embeddedPlayerArtSize(100, 200))
+        assertEquals(320, Logic.embeddedPlayerArtSize(420, 1200))
+    }
+    @Test fun notifPlayingMatchesPlayWhenReadyAndEndedState() {
+        assertEquals(true, Logic.notifPlaying(playWhenReady = true, playbackState = 3)) // STATE_READY
+        assertEquals(true, Logic.notifPlaying(playWhenReady = true, playbackState = 2)) // STATE_BUFFERING
+        assertEquals(false, Logic.notifPlaying(playWhenReady = false, playbackState = 3))
+        assertEquals(false, Logic.notifPlaying(playWhenReady = true, playbackState = 4)) // STATE_ENDED
+        assertEquals(false, Logic.notifPlaying(playWhenReady = false, playbackState = 1)) // STATE_IDLE
+    }
+    @Test fun updateRateLimitDetectionCooldownAndMessages() {
+        val now = 1_700_000_000_000L
+        assertEquals(true, Logic.isRateLimitResponse(429, null, null))
+        assertEquals(true, Logic.isRateLimitResponse(403, "0", null))
+        assertEquals(true, Logic.isRateLimitResponse(403, "50", "120"))
+        assertEquals(true, Logic.isRateLimitResponse(403, null, null, "API rate limit exceeded"))
+        assertEquals(false, Logic.isRateLimitResponse(403, "50", null, "Forbidden"))
+        assertEquals(false, Logic.isRateLimitResponse(500, "0", null))
+
+        // Retry-After 優先、上限2時間
+        assertEquals(now + 120_000L, Logic.rateLimitResetEpochMs(now, "9999999999", "120"))
+        assertEquals(now + 2L * 3_600_000L, Logic.rateLimitResetEpochMs(now, null, "999999"))
+        val resetSec = ((now + 600_000L) / 1000L).toString()
+        assertEquals(now + 600_000L, Logic.rateLimitResetEpochMs(now, resetSec, null))
+        assertEquals(null, Logic.rateLimitResetEpochMs(now, ((now - 60_000L) / 1000L).toString(), null))
+
+        assertEquals("公開されたリリースがありません", Logic.httpErrorMessage(404, null, null, now))
+        assertEquals("GitHubのアクセス制限中です（約10分後に再試行できます）", Logic.httpErrorMessage(403, "0", now + 600_000L, now))
+        assertEquals("GitHubのアクセス制限中です（しばらく待ってから再試行してください）", Logic.httpErrorMessage(429, null, null, now))
+        assertEquals("GitHubに接続できませんでした（HTTP 403）", Logic.httpErrorMessage(403, "55", null, now))
+        assertEquals("HTTP 502", Logic.httpErrorMessage(502, null, null, now))
+
+        assertEquals(true, Logic.isUpdateCooldownActive(now + 1, now))
+        assertEquals(false, Logic.isUpdateCooldownActive(now, now))
+        assertEquals(false, Logic.isUpdateCooldownActive(now - 1, now))
+    }
+    @Test fun atomFeedAndSha256SumsParsingAndSafetyGuards() {
+        val sampleAtom = """
+            <feed>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.1-beta"/>
+                <content type="html">&lt;h2&gt;Auralis 0.5.1-beta&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;修正: 音量バー &amp;amp; 通知&lt;/li&gt;&lt;/ul&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.0"/>
+                <content type="html">&lt;p&gt;安定版&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/mahirugame/auralis/releases/tag/../bad"/>
+                <content type="html">&lt;p&gt;危険&lt;/p&gt;</content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        assertEquals(listOf("v0.5.1-beta", "v0.5.0"), Logic.atomReleaseTags(sampleAtom))
+        assertEquals(true, Logic.isPrereleaseTag("v0.5.1-beta"))
+        assertEquals(true, Logic.isPrereleaseTag("v1.0-rc.1"))
+        assertEquals(false, Logic.isPrereleaseTag("v0.5.0"))
+        assertEquals(false, Logic.isSafeReleaseTag("../evil"))
+        assertEquals(true, Logic.isSafeApkAssetName("Auralis-0.5.1-beta.apk"))
+        assertEquals(false, Logic.isSafeApkAssetName("../Auralis.apk"))
+        assertEquals(false, Logic.isSafeApkAssetName("sub/Auralis.apk"))
+
+        val body = Logic.atomReleaseBodyFor("0.5.1-beta", sampleAtom)!!
+        assertEquals(true, body.contains("Auralis 0.5.1-beta"))
+        assertEquals(true, body.contains("修正: 音量バー & 通知"))
+        assertEquals(null, Logic.atomReleaseBodyFor("9.9.9", sampleAtom))
+
+        val sums = """
+            9db4862b4750fdecb2dfcd11846d157b0dec67ae81e9efc8656c67b39a8de52c  Auralis-0.5-beta.apk
+            0c10184a4c96341dcb36e1157d9dba2843c8d2e2f115743f442b6b4698c64173  Auralis-0.5-beta-source.zip
+            AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA *./Auralis-0.5.1-beta-arm64-v8a.apk
+            BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB  ../bad.apk
+        """.trimIndent()
+        val parsed = Logic.parseSha256SumsApks(sums)
+        assertEquals(2, parsed.size)
+        assertEquals("Auralis-0.5-beta.apk" to "9db4862b4750fdecb2dfcd11846d157b0dec67ae81e9efc8656c67b39a8de52c", parsed[0])
+        assertEquals("Auralis-0.5.1-beta-arm64-v8a.apk" to "a".repeat(64), parsed[1])
+
+        // beta=true なら v0.5.1-beta を選び SHA-256 を取得できる
+        val (foundBeta, okBeta) = Updater.checkViaAtom(
+            installed = "0.5-beta", beta = true, supportedAbis = listOf("arm64-v8a"),
+            atomXml = sampleAtom, webBase = "https://github.com/mahirugame/auralis"
+        ) { url ->
+            if (url.endsWith("v0.5.1-beta/SHA256SUMS.txt"))
+                "1111111111111111111111111111111111111111111111111111111111111111  Auralis-0.5.1-beta.apk\n"
+            else null
+        }
+        assertEquals(true, okBeta)
+        assertEquals("v0.5.1-beta", foundBeta?.tag)
+        assertEquals("Auralis-0.5.1-beta.apk", foundBeta?.name)
+        assertEquals("https://github.com/mahirugame/auralis/releases/download/v0.5.1-beta/Auralis-0.5.1-beta.apk", foundBeta?.url)
+        assertEquals("1".repeat(64), foundBeta?.sha256)
+
+        // beta=false なら prerelease タグを飛ばし、安定版が古ければ null (verified=true)
+        val (foundStable, okStable) = Updater.checkViaAtom(
+            installed = "0.5.0", beta = false, supportedAbis = listOf("arm64-v8a"),
+            atomXml = sampleAtom, webBase = "https://github.com/mahirugame/auralis"
+        ) { _ -> throw AssertionError("安定版候補が無いのに SHA256SUMS.txt を叩いてはいけない") }
+        assertEquals(true, okStable)
+        assertEquals(null, foundStable)
+
+        // 新タグの SHA256SUMS.txt が取得できないときは verified=false（API 副経路へフォールバック）
+        val (_, okMissing) = Updater.checkViaAtom(
+            installed = "0.5-beta", beta = true, supportedAbis = listOf("arm64-v8a"),
+            atomXml = sampleAtom, webBase = "https://github.com/mahirugame/auralis"
+        ) { _ -> null }
+        assertEquals(false, okMissing)
+    }
+    @Test fun updaterEtag304And403429OverLocalHttp() {
+        val seenIfNoneMatch = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        val seenAccept = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        val seenUa = java.util.concurrent.CopyOnWriteArrayList<String?>()
+        val mode = java.util.concurrent.atomic.AtomicReference("200")
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val server = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val thread = Thread {
+            while (running.get()) {
+                val sock = try { server.accept() } catch (_: Exception) { break }
+                sock.use { s ->
+                    val reader = s.getInputStream().bufferedReader(Charsets.US_ASCII)
+                    reader.readLine() ?: return@use
+                    val headers = HashMap<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val idx = line.indexOf(':')
+                        if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                    }
+                    seenIfNoneMatch.add(headers["if-none-match"])
+                    seenAccept.add(headers["accept"])
+                    seenUa.add(headers["user-agent"])
+                    val out = s.getOutputStream()
+                    fun send(status: String, extraHeaders: List<String>, body: ByteArray = ByteArray(0)) {
+                        val sb = StringBuilder("HTTP/1.1 $status\r\n")
+                        extraHeaders.forEach { sb.append(it).append("\r\n") }
+                        if (body.isNotEmpty()) sb.append("Content-Length: ${body.size}\r\n")
+                        sb.append("Connection: close\r\n\r\n")
+                        out.write(sb.toString().toByteArray(Charsets.US_ASCII))
+                        if (body.isNotEmpty()) out.write(body)
+                        out.flush()
+                    }
+                    when (mode.get()) {
+                        "200" -> send("200 OK", listOf("ETag: \"etag-1\""), "[]".toByteArray())
+                        "304" -> send("304 Not Modified", listOf("ETag: \"etag-1\""))
+                        "403-limit" -> send(
+                            "403 Forbidden",
+                            listOf(
+                                "X-RateLimit-Remaining: 0",
+                                "X-RateLimit-Reset: ${(System.currentTimeMillis() + 600_000L) / 1000L}"
+                            ),
+                            "{\"message\":\"API rate limit exceeded\"}".toByteArray()
+                        )
+                        "429" -> send("429 Too Many Requests", listOf("Retry-After: 180"), "too many".toByteArray())
+                        "redirect-evil" -> send("302 Found", listOf("Location: https://evil.example.com/payload.apk"))
+                        "redirect-loop" -> send("302 Found", listOf("Location: http://127.0.0.1:${server.localPort}/loop"))
+                        "redirect-ok" -> send("302 Found", listOf("Location: /final"))
+                        "oversize" -> send("200 OK", listOf("Content-Length: 99999999"), ByteArray(0))
+                        else -> send("404 Not Found", emptyList())
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val url = "http://127.0.0.1:${server.localPort}/releases"
+            // 1) 200 OK で ETag とヘッダー取得
+            val r1 = Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            assertEquals("[]", r1.body)
+            assertEquals("\"etag-1\"", r1.etag)
+            assertEquals(false, r1.fromNotModified)
+            assertEquals("application/vnd.github+json", seenAccept.last())
+            assertEquals("Auralis/0.5.1-beta", seenUa.last())
+            // 2) 304 Not Modified で If-None-Match 送信 & キャッシュ本文返却
+            mode.set("304")
+            val r2 = Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", r1.etag, r1.body, allowLocalHttp = true)
+            assertEquals("\"etag-1\"", seenIfNoneMatch.last())
+            assertEquals(true, r2.fromNotModified)
+            assertEquals("[]", r2.body)
+            // 3) 403 レート制限は RateLimitException と日本語メッセージ
+            mode.set("403-limit")
+            val e403 = org.junit.Assert.assertThrows(Updater.RateLimitException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            }
+            assertEquals(true, e403.message!!.contains("アクセス制限中"))
+            assertEquals(true, e403.retryAtMs > System.currentTimeMillis())
+            // 4) 429 Retry-After も RateLimitException と日本語メッセージ
+            mode.set("429")
+            val e429 = org.junit.Assert.assertThrows(Updater.RateLimitException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            }
+            assertEquals(true, e429.message!!.contains("約3分後"))
+            // 5) 404 は明確な案内
+            mode.set("404")
+            val e404 = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            }
+            assertEquals("公開されたリリースがありません", e404.message)
+            // 6) allowLocalHttp=false では localhost HTTP を拒否する
+            val eBlocked = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = false)
+            }
+            assertEquals(true, eBlocked.message!!.contains("許可されていない接続先"))
+            // 7) 許可外ホストへのリダイレクトを拒否する
+            mode.set("redirect-evil")
+            val eRedir = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            }
+            assertEquals(true, eRedir.message!!.contains("許可されていないリダイレクト先"))
+            // 8) リダイレクトループを上限回数で止める
+            mode.set("redirect-loop")
+            val eLoop = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true)
+            }
+            assertEquals(true, eLoop.message!!.contains("リダイレクト回数が上限"))
+            // 9) Content-Length 超過を拒否する
+            mode.set("oversize")
+            val eSize = org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.fetchJsonWithEtag(url, "Auralis/0.5.1-beta", null, null, allowLocalHttp = true, maxBytes = 1024)
+            }
+            assertEquals(true, eSize.message!!.contains("上限"))
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            thread.join(2000)
+        }
+    }
+    @Test fun artworkTrimActionLevels() {
+        assertEquals(0, Logic.artworkTrimAction(0))
+        assertEquals(1, Logic.artworkTrimAction(5))  // TRIM_MEMORY_RUNNING_MODERATE
+        assertEquals(1, Logic.artworkTrimAction(20)) // TRIM_MEMORY_UI_HIDDEN
+        assertEquals(2, Logic.artworkTrimAction(10)) // TRIM_MEMORY_RUNNING_LOW
+        assertEquals(2, Logic.artworkTrimAction(15)) // TRIM_MEMORY_RUNNING_CRITICAL
+        assertEquals(2, Logic.artworkTrimAction(40)) // TRIM_MEMORY_BACKGROUND
+        assertEquals(2, Logic.artworkTrimAction(60)) // TRIM_MEMORY_MODERATE
+        assertEquals(2, Logic.artworkTrimAction(80)) // TRIM_MEMORY_COMPLETE
+    }
+    @Test fun prefetchNextTriggersWithin12sWindowOnce() {
+        assertEquals(false, Logic.shouldPrefetchNext(10_000L, 60_000L, "2", null))
+        assertEquals(true, Logic.shouldPrefetchNext(48_000L, 60_000L, "2", null))
+        assertEquals(true, Logic.shouldPrefetchNext(55_000L, 60_000L, "2", "1"))
+        assertEquals(false, Logic.shouldPrefetchNext(55_000L, 60_000L, "2", "2"))
+        assertEquals(false, Logic.shouldPrefetchNext(5_000L, 8_000L, "2", null))
+        assertEquals(false, Logic.shouldPrefetchNext(55_000L, 60_000L, null, null))
+        assertEquals(false, Logic.shouldPrefetchNext(61_000L, 60_000L, "2", null))
+    }
+    @Test fun cacheTrimRespectsCountAndTotalBytes() {
+        val entries = listOf(
+            Triple("old.wav", 100L, 100L),
+            Triple("mid.wav", 200L, 200L),
+            Triple("new.wav", 300L, 250L),
+            Triple("newest.wav", 400L, 300L)
+        )
+        assertEquals(listOf("mid.wav", "old.wav"), Logic.selectCacheFilesToDelete(entries, 2, 10_000L))
+        assertEquals(listOf("mid.wav", "old.wav"), Logic.selectCacheFilesToDelete(entries, 10, 550L))
+        assertEquals(listOf("new.wav", "mid.wav", "old.wav"), Logic.selectCacheFilesToDelete(entries, 10, 549L))
+    }
+    @Test fun oneLineErrorAndGameDiagLine() {
+        assertEquals("不明なエラー", Logic.oneLineError(null))
+        assertEquals("不明なエラー", Logic.oneLineError("  \n\t "))
+        assertEquals("line1 line2", Logic.oneLineError("line1\n  line2\r\n"))
+        val truncated = Logic.oneLineError("a".repeat(20), maxLen = 10)
+        assertEquals(10, truncated.length)
+        assertEquals(true, truncated.endsWith("…"))
+        val diag = Logic.formatGameDiagLine("Android AudioTrack", 500, 1500, true, 2L, 3L, 1, "ERR\nTIMEOUT")
+        assertEquals(false, diag.contains('\n'))
+        assertEquals(true, diag.contains("出力=Android AudioTrack"))
+        assertEquals(true, diag.contains("buf=500-1500ms"))
+        assertEquals(true, diag.contains("focus=無視"))
+        assertEquals(true, diag.contains("ur累計(usb=2,at=3,切替・シーク含)"))
+        assertEquals(true, diag.contains("reconnect=1"))
+        assertEquals(true, diag.contains("err=ERR TIMEOUT"))
+    }
+    @Test fun atomTenEntryFallbackNewestFirstCooldownAndShaGuards() {
+        // 10件すべてプレリリースの Atom: beta=false では API 副経路へフォールバック (verified=false + 失敗理由)
+        val tenPrereleases = (10 downTo 1).joinToString("\n") { i ->
+            """<entry><link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.6.$i-beta"/></entry>"""
+        }
+        val atom10 = "<feed>$tenPrereleases</feed>"
+        var fetchedUrls = 0
+        val out10 = Updater.checkViaAtomDetailed(
+            installed = "0.5.0",
+            beta = false,
+            supportedAbis = listOf("arm64-v8a"),
+            atomXml = atom10,
+            webBase = "https://github.com/mahirugame/auralis"
+        ) { _ ->
+            fetchedUrls++
+            null
+        }
+        assertEquals(0, fetchedUrls)
+        assertEquals(null, out10.found)
+        assertEquals(false, out10.verified)
+        assertEquals(true, out10.failureReason!!.contains("10件"))
+
+        // 9件以下なら安定版候補なしを verified=true として確定できる（APIを無駄に叩かない）
+        val ninePrereleases = (9 downTo 1).joinToString("\n") { i ->
+            """<entry><link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.6.$i-beta"/></entry>"""
+        }
+        val out9 = Updater.checkViaAtomDetailed(
+            installed = "0.5.0",
+            beta = false,
+            supportedAbis = listOf("arm64-v8a"),
+            atomXml = "<feed>$ninePrereleases</feed>",
+            webBase = "https://github.com/mahirugame/auralis"
+        ) { _ -> throw AssertionError("9件以下ならSHA256SUMSを叩かない") }
+        assertEquals(true, out9.verified)
+        assertEquals(null, out9.found)
+
+        // 複数の新着があっても新しい順の先頭1件だけ SHA256SUMS.txt を取得して打ち切る & 失敗理由を保持
+        val multiNew = """
+            <feed>
+              <entry><link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.2-beta"/></entry>
+              <entry><link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.4-beta"/></entry>
+              <entry><link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.3-beta"/></entry>
+            </feed>
+        """.trimIndent()
+        val requested = mutableListOf<String>()
+        val failOut = Updater.checkViaAtomDetailed(
+            installed = "0.5.1-beta",
+            beta = true,
+            supportedAbis = listOf("arm64-v8a"),
+            atomXml = multiNew,
+            webBase = "https://github.com/mahirugame/auralis"
+        ) { url ->
+            requested.add(url)
+            null
+        }
+        assertEquals(1, requested.size)
+        assertEquals(true, requested[0].endsWith("/v0.5.4-beta/SHA256SUMS.txt"))
+        assertEquals(false, failOut.verified)
+        assertEquals(true, failOut.failureReason!!.contains("v0.5.4-beta"))
+
+        // クールダウン中は RateLimitException を即座に投げる
+        val now = 1_700_000_000_000L
+        org.junit.Assert.assertThrows(Updater.RateLimitException::class.java) {
+            Updater.checkCooldown(now + 60_000L, now)
+        }
+        Updater.checkCooldown(now - 1L, now) // 期限切れは通過
+
+        // requireValidSha256 は null / 空 / 桁不足 / 非hex を拒否する
+        assertEquals("a".repeat(64), Updater.requireValidSha256("A".repeat(64)))
+        for (bad in listOf<String?>(null, "", "abc", "z".repeat(64))) {
+            org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+                Updater.requireValidSha256(bad)
+            }
+        }
+
+        // readUtf8Limited は上限超過を拒否する
+        assertEquals("hello", Updater.readUtf8Limited("hello".byteInputStream(), 5))
+        org.junit.Assert.assertThrows(java.io.IOException::class.java) {
+            Updater.readUtf8Limited("hello!".byteInputStream(), 5)
+        }
+    }
+    @Test fun updateUrlAllowlistAndCacheHash() {
+        assertEquals(true, Logic.isAllowedUpdateUrl("https://github.com/mahirugame/auralis/releases.atom"))
+        assertEquals(true, Logic.isAllowedUpdateUrl("https://api.github.com/repos/mahirugame/auralis/releases"))
+        assertEquals(true, Logic.isAllowedUpdateUrl("https://objects.githubusercontent.com/abc/file.apk"))
+        assertEquals(true, Logic.isAllowedUpdateUrl("https://release-assets.githubusercontent.com/abc/file.apk"))
+        assertEquals(false, Logic.isAllowedUpdateUrl("http://github.com/mahirugame/auralis/releases.atom"))
+        assertEquals(false, Logic.isAllowedUpdateUrl("https://evil.com/github.com/auralis.apk"))
+        assertEquals(false, Logic.isAllowedUpdateUrl("http://127.0.0.1:8080/releases", allowLocalHttp = false))
+        assertEquals(true, Logic.isAllowedUpdateUrl("http://127.0.0.1:8080/releases", allowLocalHttp = true))
+
+        val h1 = Logic.cacheHash("content://media/external/audio/media/1")
+        val h2 = Logic.cacheHash("content://media/external/audio/media/2")
+        assertEquals(24, h1.length)
+        assertEquals(true, h1.matches(Regex("^[0-9a-f]{24}$")))
+        assertEquals(false, h1 == h2)
+    }
+    @Test fun atomBodyHandlesNumericRefsNbspCdataAndPreservesEscapedAngles() {
+        val atom = """
+            <feed>
+              <entry>
+                <link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.2-beta"/>
+                <content type="html">&lt;p&gt;A&amp;nbsp;B &amp;#12354; &amp;#x1F3B5; &amp;lt;tag&amp;gt; &amp;amp; end&lt;/p&gt;</content>
+              </entry>
+              <entry>
+                <link rel="alternate" href="https://github.com/mahirugame/auralis/releases/tag/v0.5.3-beta"/>
+                <content type="html"><![CDATA[<p>CDATA&nbsp;&lt;keep&gt;&amp; &#x41; &#66;</p>]]></content>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val body2 = Logic.atomReleaseBodyFor("0.5.2-beta", atom)!!
+        assertEquals("A B あ \uD83C\uDFB5 <tag> & end", body2)
+        val body3 = Logic.atomReleaseBodyFor("0.5.3-beta", atom)!!
+        assertEquals("CDATA <keep>& A B", body3)
     }
 }

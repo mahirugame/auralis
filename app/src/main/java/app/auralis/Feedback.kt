@@ -78,7 +78,18 @@ fun FeedbackPanel() {
     OutlinedTextField(body, { body = it.take(4000); keep() }, Modifier.fillMaxWidth(), label = { Text("詳しい内容（個人情報は書かないでください）") }, minLines = 3)
     Row(verticalAlignment = Alignment.CenterVertically) { Checkbox(device, { device = it }); Text("端末の機種とAndroidの版を添付（任意）") }
     IconLabelButton({ log = p.getString("log", "").orEmpty().take(3000); keep() }, IconFile, "診断ログを添付")
-    if (log.isNotEmpty()) OutlinedTextField(log, { log = it; keep() }, Modifier.fillMaxWidth().heightIn(max = 160.dp), label = { Text("添付するログ（消せば送りません）") })
+    if (log.isNotEmpty()) OutlinedTextField(
+        log,
+        { log = it; keep() },
+        Modifier.fillMaxWidth().heightIn(max = 160.dp),
+        label = { Text("添付するログ（消せば送りません）") },
+        trailingIcon = {
+            val clearSource = rememberPressSource()
+            IconButton({ log = ""; keep() }, Modifier.size(48.dp).pressScale(clearSource), interactionSource = clearSource) {
+                Glyph(IconClose, "添付ログをクリア", size = 24.dp)
+            }
+        }
+    )
     Text("送信先: ${Release.WEB}/issues（誰でも読めます）" + if (Release.FEEDBACK_RELAY.isEmpty()) "。送信にはGitHubアカウントが必要です" else "（中継サーバー経由）",
         style = MaterialTheme.typography.bodySmall)
     IconLabelButton({ confirm = true }, IconCheck, "内容を確認", enabled = subject.isNotBlank() && body.isNotBlank())

@@ -197,24 +197,33 @@ class MainActivity : ComponentActivity() {
             } } }
     }
 
+    private var usbVolToast: android.widget.Toast? = null
+
     /**
-     * ハードウェア音量キー対応。direct ON時はSTREAM_MUSICがlibusb出力に効かないため、
-     * 同時に usbDb（USB PCM音量）も1段ずつ追随させる。どちらも上限でクランプする。
+     * ハードウェア音量キー対応。
+     * - 通常出力（BT/スピーカー/標準USBオーディオ）: STREAM_MUSIC を cap% 上限で動かし FLAG_SHOW_UI で音量バーを表示する。
+     * - USB直接出力(libusb)稼働中: STREAM_MUSIC が実音量に効かずバー表示と usbDb がずれるため、usbDb のみを cap% 上限で変更し実 dB を Toast 表示する。
      */
     @android.annotation.SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.action == android.view.KeyEvent.ACTION_DOWN &&
-            (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN) {
+            if (event.action == android.view.KeyEvent.ACTION_UP) return true
+            if (event.action != android.view.KeyEvent.ACTION_DOWN) return super.dispatchKeyEvent(event)
             val delta = if (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) 1 else -1
-            val am = getSystemService(android.media.AudioManager::class.java)
             val prefs = getSharedPreferences("state", MODE_PRIVATE)
-            val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
-            val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
-            val next = Logic.volumeStep(cur, delta, max, prefs.getInt("cap", 100))
-            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, next, 0)
+            val cap = prefs.getInt("cap", 100)
             if (prefs.getBoolean("usb", false) && prefs.getBoolean("usbActive", false)) {
-                val db = Logic.usbDbStep(prefs.getInt("usbDb", -30), delta, prefs.getInt("cap", 100))
+                val db = Logic.usbDbStep(prefs.getInt("usbDb", -30), delta, cap)
                 prefs.edit().putInt("usbDb", db).apply()
+                usbVolToast?.cancel()
+                usbVolToast = android.widget.Toast.makeText(this, "USB直接出力音量: ${db} dB（上限 ${cap}%）", android.widget.Toast.LENGTH_SHORT)
+                usbVolToast?.show()
+            } else {
+                val am = getSystemService(android.media.AudioManager::class.java)
+                val max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
+                val cur = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+                val next = Logic.volumeStep(cur, delta, max, cap)
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, next, android.media.AudioManager.FLAG_SHOW_UI)
             }
             return true
         }
@@ -240,6 +249,21 @@ class MainActivity : ComponentActivity() {
             androidx.lifecycle.ViewModelProvider(this)[MainViewModel::class.java].showPlayer = true
     }
     override fun onNewIntent(intent: android.content.Intent) { super.onNewIntent(intent); setIntent(intent); open(intent) }
+    override fun onStart() {
+        super.onStart()
+        PlaybackService.uiVisible = true
+        ArtworkRepository.uiVisible = true
+    }
+    override fun onStop() {
+        PlaybackService.uiVisible = false
+        ArtworkRepository.uiVisible = false
+        super.onStop()
+    }
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        ArtworkRepository.trimMemory(level)
+        DsdSource.evictPcm32CacheOnTrim(applicationContext, level)
+    }
 
     /**
      * 毎日日付が変わったときの自動確認（0.4.3-beta）。
@@ -253,14 +277,20 @@ class MainActivity : ComponentActivity() {
         override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
             if (intent.action != android.content.Intent.ACTION_DATE_CHANGED) return
             val app = context.applicationContext
+            if (!PlaybackService.uiVisible) {
+                app.getSharedPreferences("state", MODE_PRIVATE).edit().putBoolean("updateCheckDeferred", true).apply()
+                return
+            }
             if (!PlaybackService.dailyCheckRunning.compareAndSet(false, true)) return
             try {
                 Thread {
                     try {
                         runCatching {
                             val prefs = app.getSharedPreferences("state", MODE_PRIVATE)
-                            val today = Logic.localDateKey(System.currentTimeMillis(), java.util.TimeZone.getDefault().id)
-                            if (Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
+                            val nowMs = System.currentTimeMillis()
+                            val today = Logic.localDateKey(nowMs, java.util.TimeZone.getDefault().id)
+                            if (!Logic.isUpdateCooldownActive(prefs.getLong("updateCooldownUntil", 0L), nowMs) &&
+                                Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) {
                                 val found = Updater.check(app, prefs.getBoolean("betaChannel", true))
                                 val doneAt = System.currentTimeMillis()
                                 val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
@@ -334,6 +364,7 @@ class MainActivity : ComponentActivity() {
             }
             val today = Logic.localDateKey(now, java.util.TimeZone.getDefault().id)
             if (!Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) return
+            if (Logic.isUpdateCooldownActive(prefs.getLong("updateCooldownUntil", 0L), now)) return
             if (!PlaybackService.dailyCheckRunning.compareAndSet(false, true)) return
             try {
                 val result = withContext(Dispatchers.IO) {
@@ -346,6 +377,7 @@ class MainActivity : ComponentActivity() {
                 val doneAt = System.currentTimeMillis()
                 val doneToday = Logic.localDateKey(doneAt, java.util.TimeZone.getDefault().id)
                 prefs.edit().putLong("updateChecked", doneAt).putString("updateCheckedDate", doneToday)
+                    .remove("updateCheckDeferred")
                     .remove("updatePendingTag").remove("updatePendingUrl").remove("updatePendingSha").remove("updatePendingName").apply()
                 if (found != null) {
                     val snoozedTag = prefs.getString("updateSnoozedTag", "") ?: ""
@@ -417,6 +449,8 @@ class MainActivity : ComponentActivity() {
         val shown = remember(vm.songs, query) { vm.songs.filter { query.isBlank() || "${it.title} ${it.artist}".contains(query, true) } }
         val screen = androidx.compose.ui.platform.LocalConfiguration.current
         val wide = Logic.isWide(screen.screenWidthDp, screen.screenHeightDp)
+        val sidePlayer = Logic.showSidePlayer(screen.screenWidthDp, screen.screenHeightDp)
+        val sideWidth = Logic.sidePaneWidthDp(screen.screenWidthDp)
         val compact = screen.screenHeightDp < 480 // 横向きのスマホなど
         val foldOffset = remember { androidx.compose.animation.core.Animatable(0f) }
         val foldScope = rememberCoroutineScope()
@@ -475,10 +509,15 @@ class MainActivity : ComponentActivity() {
             }
             BottomMenu(vm, shown, query) { query = it }
             }
-            if (wide) Column(Modifier.width((screen.screenWidthDp * 2 / 5).coerceIn(260, 420).dp).fillMaxHeight()
-                .verticalScroll(rememberScrollState())) {
+            if (wide) Column(Modifier.width(sideWidth.dp).fillMaxHeight()) {
                 if (compact) TopHeader(vm.songs.firstOrNull { it.id == vm.playingId }?.ext ?: "")
-                playback()
+                if (sidePlayer) {
+                    Surface(Modifier.weight(1f).fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        PlayerScreen(vm, embedded = true, paneWidthDp = sideWidth)
+                    }
+                } else {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), content = playback)
+                }
             }
         }
         androidx.compose.animation.AnimatedVisibility(vm.showPlayer, enter = androidx.compose.animation.slideInVertically { it }, exit = androidx.compose.animation.slideOutVertically { it }) {

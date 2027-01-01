@@ -234,6 +234,163 @@ object Logic {
      */
     fun shouldDailyUpdateCheck(autoEnabled: Boolean, lastCheckedDate: String?, today: String): Boolean =
         autoEnabled && !updateCheckedOn(lastCheckedDate, today)
+    /** レート制限クールダウン中かどうか */
+    fun isUpdateCooldownActive(cooldownUntilMs: Long, nowMs: Long): Boolean = cooldownUntilMs > nowMs
+    /** GitHub API の応答がレート制限（429、または 403 + 残量0 / Retry-After / 本文ヒント）かどうか */
+    fun isRateLimitResponse(code: Int, remaining: String?, retryAfter: String?, bodyHint: String? = null): Boolean {
+        if (code == 429) return true
+        if (code != 403) return false
+        if (remaining?.trim() == "0") return true
+        if (!retryAfter.isNullOrBlank()) return true
+        return bodyHint.orEmpty().contains("rate limit", ignoreCase = true)
+    }
+    /** Retry-After（秒）または X-RateLimit-Reset（Unix秒）から再試行可能時刻(ms)を計算する。最大2時間に制限 */
+    fun rateLimitResetEpochMs(nowMs: Long, rateLimitResetSec: String?, retryAfter: String?): Long? {
+        val maxWaitMs = 2L * 3_600_000L
+        retryAfter?.trim()?.toLongOrNull()?.takeIf { it > 0 }?.let { sec ->
+            return nowMs + (sec * 1000L).coerceAtMost(maxWaitMs)
+        }
+        rateLimitResetSec?.trim()?.toLongOrNull()?.takeIf { it > 0 }?.let { epochSec ->
+            val target = epochSec * 1000L
+            if (target > nowMs) return target.coerceAtMost(nowMs + maxWaitMs)
+        }
+        return null
+    }
+    /** 更新チェック時の HTTP エラーをユーザー向けの分かりやすい文言にする */
+    fun httpErrorMessage(
+        code: Int,
+        remaining: String?,
+        resetEpochMs: Long?,
+        nowMs: Long,
+        retryAfter: String? = null,
+        bodyHint: String? = null
+    ): String {
+        if (code == 404) return "公開されたリリースがありません"
+        if (isRateLimitResponse(code, remaining, retryAfter, bodyHint)) {
+            val waitMin = resetEpochMs?.takeIf { it > nowMs }?.let { ((it - nowMs) + 59_999L) / 60_000L }
+            return if (waitMin != null) "GitHubのアクセス制限中です（約${waitMin}分後に再試行できます）"
+            else "GitHubのアクセス制限中です（しばらく待ってから再試行してください）"
+        }
+        if (code == 403) return "GitHubに接続できませんでした（HTTP 403）"
+        return "HTTP $code"
+    }
+    /** GitHub Releases の Atom フィードからインストール中の版に対応する本文を取り出す（APIレート制限時の予備） */
+    fun atomReleaseBodyFor(versionName: String, atomXml: String): String? {
+        val want = versionName.trim().removePrefix("v").removePrefix("V").lowercase()
+        if (want.isEmpty() || atomXml.isBlank()) return null
+        val entryRe = Regex("""<entry>([\s\S]*?)</entry>""")
+        val tagRe = Regex("""releases/tag/([^"<\s/?#]+)""")
+        val contentRe = Regex("""<content[^>]*>([\s\S]*?)</content>""")
+        for (m in entryRe.findAll(atomXml)) {
+            val entry = m.groupValues[1]
+            val tag = tagRe.find(entry)?.groupValues?.getOrNull(1)?.trim() ?: continue
+            val norm = tag.removePrefix("v").removePrefix("V").lowercase()
+            if (norm != want) continue
+            val raw = contentRe.find(entry)?.groupValues?.getOrNull(1) ?: return null
+            val cdataRe = Regex("""^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$""")
+            val xmlEntityRe = Regex("""&(lt|gt|quot|apos|amp|#\d+|#x[0-9a-fA-F]+);""")
+            val htmlEntityRe = Regex("""&(lt|gt|quot|apos|amp|nbsp|#\d+|#x[0-9a-fA-F]+);""")
+            fun decodeNumeric(ent: String): String? {
+                val cp = when {
+                    ent.startsWith("#x", ignoreCase = true) -> ent.substring(2).toIntOrNull(16)
+                    ent.startsWith("#") -> ent.substring(1).toIntOrNull(10)
+                    else -> null
+                } ?: return null
+                return if (cp in 1..0x10FFFF && cp !in 0xD800..0xDFFF) String(Character.toChars(cp)) else null
+            }
+            fun unescapeXml(s: String): String = xmlEntityRe.replace(s) { em ->
+                when (val k = em.groupValues[1]) {
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    "amp" -> "&"
+                    else -> decodeNumeric(k) ?: em.value
+                }
+            }
+            fun unescapeHtml(s: String): String = htmlEntityRe.replace(s) { em ->
+                when (val k = em.groupValues[1]) {
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    "amp" -> "&"
+                    "nbsp" -> " "
+                    else -> decodeNumeric(k) ?: em.value
+                }
+            }
+            // CDATA の場合は XML アンエスケープをスキップし、HTML エスケープされた &lt;tag&gt; を保持する
+            val cdata = cdataRe.matchEntire(raw)
+            val html = cdata?.groupValues?.getOrNull(1) ?: unescapeXml(raw)
+            // 実タグ除去は HTML デコード前の 1 回だけ行う（後のアンエスケープで現れる <tag> を消さない）
+            val stripped = html
+                .replace(Regex("""<li[^>]*>"""), "- ")
+                .replace(Regex("""</(p|li|h[1-6]|ul|ol|div)>"""), "\n")
+                .replace(Regex("""<br\s*/?>"""), "\n")
+                .replace(Regex("""<[^>]+>"""), "")
+            val text = unescapeHtml(stripped)
+                .lines()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+            return text.ifBlank { null }
+        }
+        return null
+    }
+    /** 更新・ダウンロードURLが許可ホストかつ HTTPS か検証する（allowLocalHttp は単体テスト専用） */
+    private val allowedUpdateHosts = setOf(
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "github-releases.githubusercontent.com",
+        "release-assets.githubusercontent.com"
+    )
+    fun isAllowedUpdateUrl(url: String, allowLocalHttp: Boolean = false): Boolean {
+        val u = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val scheme = u.scheme?.lowercase() ?: return false
+        val host = u.host?.lowercase() ?: return false
+        if (scheme == "https") return host in allowedUpdateHosts
+        if (allowLocalHttp && scheme == "http" && (host == "127.0.0.1" || host == "localhost")) return true
+        return false
+    }
+    /** キャッシュファイル名用の衝突しにくい SHA-256 先頭24桁（96bit） */
+    fun cacheHash(input: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(24)
+        for (i in 0 until 12) sb.append("%02x".format(digest[i]))
+        return sb.toString()
+    }
+    /** Release タグ名が URL パスに安全に使える形式か検証する */
+    fun isSafeReleaseTag(tag: String): Boolean =
+        tag.isNotEmpty() && !tag.contains("..") && Regex("""^[A-Za-z0-9][A-Za-z0-9._+-]*$""").matches(tag)
+    /** Release アセットの APK ファイル名が安全か検証する */
+    fun isSafeApkAssetName(name: String): Boolean =
+        name.endsWith(".apk", ignoreCase = true) && !name.contains('/') && !name.contains('\\') && !name.contains("..") && name.isNotBlank()
+    /** タグ名にプレリリース識別子（alpha/beta/rc）が含まれるか判定する */
+    fun isPrereleaseTag(tag: String): Boolean =
+        Regex("""(?i)(^|[._+-])(alpha|beta|rc)([._+-]?\d*)($|[._+-])""").containsMatchIn(tag)
+    /** GitHub Releases Atom フィードから安全なタグ名一覧を抽出する（重複除去・出現順） */
+    fun atomReleaseTags(atomXml: String): List<String> {
+        if (atomXml.isBlank()) return emptyList()
+        val entryRe = Regex("""<entry>([\s\S]*?)</entry>""")
+        val tagRe = Regex("""releases/tag/([^"<\s/?#]+)""")
+        val out = linkedSetOf<String>()
+        for (m in entryRe.findAll(atomXml)) {
+            val tag = tagRe.find(m.groupValues[1])?.groupValues?.getOrNull(1)?.trim() ?: continue
+            if (isSafeReleaseTag(tag)) out.add(tag)
+        }
+        return out.toList()
+    }
+    /** SHA256SUMS.txt から安全な APK 名と SHA-256（小文字64桁）の組を取り出す */
+    fun parseSha256SumsApks(text: String): List<Pair<String, String>> {
+        val lineRe = Regex("""^\s*([0-9a-fA-F]{64})\s+\*?([^\r\n]+?)\s*$""")
+        return text.lineSequence().mapNotNull { line ->
+            val m = lineRe.matchEntire(line) ?: return@mapNotNull null
+            val hash = m.groupValues[1].lowercase()
+            val rawName = m.groupValues[2].trim().removePrefix("./")
+            if (isSafeApkAssetName(rawName)) rawName to hash else null
+        }.toList()
+    }
     /**
      * 実効ゲイン。ReplayGain・スリープタイマーのフェード・アプリ内上限の積を
      * [0,1] にクランプする。どれか1つでも壊れた値（NaN・負・>1）が入っても
@@ -269,6 +426,16 @@ object Logic {
     fun canTranscode(errorCode: Int) = errorCode in 3001..3004 || errorCode in 4001..4005
     /** 600dp以上か横向きなら2列 */
     fun isWide(widthDp: Int, heightDp: Int) = widthDp >= 600 || widthDp > heightDp
+    /** 右ペイン（2列表示時の再生側）の幅(dp) */
+    fun sidePaneWidthDp(widthDp: Int) = (widthDp * 2 / 5).coerceIn(260, 420)
+    /** 再生バーが右側に移動するワイド表示では、右側に拡大された再生画面をそのまま表示する */
+    fun showSidePlayer(widthDp: Int, heightDp: Int) = isWide(widthDp, heightDp)
+    /** 右ペイン常設の再生画面におけるジャケットの大きさ(dp) */
+    fun embeddedPlayerArtSize(paneWidthDp: Int, heightDp: Int): Int {
+        val widthCap = (paneWidthDp - 32).coerceAtLeast(120)
+        val heightCap = (heightDp * 38 / 100).coerceAtLeast(120)
+        return minOf(widthCap, heightCap).coerceIn(120, 320)
+    }
     /** 再生画面のジャケットの大きさ(dp) */
     fun artSize(widthDp: Int, heightDp: Int) =
         (if (isWide(widthDp, heightDp)) minOf(heightDp - 140, widthDp * 2 / 5) else minOf(widthDp - 32, heightDp * 45 / 100)).coerceIn(120, 480)
@@ -306,6 +473,23 @@ object Logic {
     fun seekPart(i: Int, parts: Int) = if (i <= 0) 0 else (i * 2 + 1) * 500 / parts
     /** 通知の「次の曲」。nextは再生順での次の曲名、無ければnull */
     fun nextText(repeatOne: Boolean, next: String?) = if (repeatOne) "この曲をもう一度" else next ?: "なし（この曲で終わり）"
+    /** 通知の再生中表示判定。playWhenReady かつ STATE_ENDED(4) 以外なら再生中として扱う（アイコン・時計統一） */
+    fun notifPlaying(playWhenReady: Boolean, playbackState: Int, stateEnded: Int = 4): Boolean =
+        playWhenReady && playbackState != stateEnded
+    /** 再生中の通知がスワイプ消去(deleteIntent)された際、即再表示すべきか判定（完全停止中・非再生・連打ループ防止） */
+    fun shouldRepostDismissedNotification(
+        stopping: Boolean,
+        suppressed: Boolean,
+        playing: Boolean,
+        hasMedia: Boolean,
+        nowMs: Long,
+        lastRepostMs: Long,
+        minIntervalMs: Long = 1_000L
+    ): Boolean {
+        if (stopping || suppressed || !playing || !hasMedia) return false
+        if (lastRepostMs > 0L && nowMs - lastRepostMs in 0 until minIntervalMs) return false
+        return true
+    }
     fun isUpdate(pkg: String?, code: Long, myPkg: String, myCode: Long) = pkg == myPkg && code > myCode
     private const val KANA = "ぁあかさたなはまゃらゎ"
     fun section(title: String): String {
@@ -408,5 +592,49 @@ object Logic {
             val lower = name.lowercase()
             knownAbis.none { abi -> lower.endsWith("-$abi.apk") }
         }
+    }
+    /**
+     * onTrimMemory レベルに応じたアートワークキャッシュ退避レベル。
+     * 0=維持、1=半分解放（UI_HIDDEN/RUNNING_MODERATE）、2=全解放（RUNNING_LOW以上）。再生処理には触れない。
+     */
+    fun artworkTrimAction(level: Int): Int = when {
+        level >= 40 || level == 10 || level == 15 -> 2 // BACKGROUND/MODERATE/COMPLETE/RUNNING_LOW/RUNNING_CRITICAL
+        level == 20 || level == 5 -> 1 // UI_HIDDEN/RUNNING_MODERATE
+        else -> 0
+    }
+    /** 次曲プリフェッチを行うか（残り12秒以内で未先読みの次曲があるとき） */
+    fun shouldPrefetchNext(posMs: Long, durMs: Long, nextId: String?, lastPrefetchedId: String?): Boolean =
+        !nextId.isNullOrEmpty() && nextId != lastPrefetchedId && durMs > 10_000L && (durMs - posMs) in 0L..12_000L
+    /** キャッシュ一覧 (name, lastModified, size) を新しい順に残し、件数・合計容量上限を超える削除対象名を返す */
+    fun selectCacheFilesToDelete(entries: List<Triple<String, Long, Long>>, maxCount: Int, maxTotalBytes: Long): List<String> {
+        val sorted = entries.sortedByDescending { it.second }
+        var total = 0L
+        val del = mutableListOf<String>()
+        sorted.forEachIndexed { idx, (name, _, size) ->
+            val safeSize = size.coerceAtLeast(0L)
+            total += safeSize
+            if (idx >= maxCount || total > maxTotalBytes) del.add(name)
+        }
+        return del
+    }
+    /** 例外・エラー文言を改行なし・上限文字数の1行へ整形する */
+    fun oneLineError(msg: String?, maxLen: Int = 120): String {
+        val collapsed = msg.orEmpty().replace(Regex("""\s+"""), " ").trim()
+        if (collapsed.isEmpty()) return "不明なエラー"
+        return if (collapsed.length <= maxLen) collapsed else collapsed.take((maxLen - 1).coerceAtLeast(1)) + "…"
+    }
+    /** 「ゲーム併用（BG安定）」時の簡易診断1行テキストを生成する */
+    fun formatGameDiagLine(
+        backend: String,
+        bufMinMs: Int,
+        bufMaxMs: Int,
+        ignoreFocus: Boolean,
+        usbUnderruns: Long,
+        atUnderruns: Long,
+        usbReconnects: Int,
+        lastError: String
+    ): String {
+        val err = lastError.replace(Regex("""\s+"""), " ").trim().ifEmpty { "なし" }
+        return "Auralis診断 | 出力=$backend | buf=${bufMinMs}-${bufMaxMs}ms | focus=${if (ignoreFocus) "無視" else "通常"} | ur累計(usb=$usbUnderruns,at=$atUnderruns,切替・シーク含) | reconnect=$usbReconnects | err=$err"
     }
 }

@@ -208,6 +208,7 @@ val IconPlaylistAdd = glyph("M14,10H3v2h11v-2zM3,6v2h11V6H3zM3,14v2h7v-2H3zM16,1
 val IconOpen = glyph("M7,14H5v5h5v-2H7v-3zM5,10h2V7h3V5H5v5zM17,17h-3v2h5v-5h-2v3zM14,5v2h3v3h2V5h-5z")
 val IconSave = glyph("M17,3H5c-1.11,0 -2,0.9 -2,2v14c0,1.1 0.89,2 2,2h14c1.1,0 2,-0.9 2,-2V7l-4,-4zM12,19c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3 3,1.34 3,3 -1.34,3 -3,3zM15,3v4H9V3h6z")
 val IconSort = glyph("M3,6h18v2H3zM3,11h12v2H3zM3,16h6v2H3z")
+val IconCopy = glyph("M16,1H4c-1.1,0 -2,0.9 -2,2v14h2V3h12V1zM19,5H8c-1.1,0 -2,0.9 -2,2v14c0,1.1 0.9,2 2,2h11c1.1,0 2,-0.9 2,-2V7c0,-1.1 -0.9,-2 -2,-2zM19,21H8V7h11v14z")
 
 /** 図だけのボタン用アイコン。descは画面読み上げ用で、画面には文字を表示しない */
 @Composable
