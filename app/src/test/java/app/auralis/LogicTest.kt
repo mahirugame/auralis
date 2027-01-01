@@ -347,6 +347,23 @@ class LogicTest {
         // cap 50% -> ceilingDb 約 -6dB。これを超えて上げられない
         assertEquals(-6, Logic.usbDbStep(-6, 1, 50))
         assertEquals(-6, Logic.usbDbStep(-7, 1, 50))
+        // usbDbCap / clampUsbDb 境界値検証（0/50/100、負値・超過値含む）
+        assertEquals(-60, Logic.usbDbCap(-10))
+        assertEquals(-60, Logic.usbDbCap(0))
+        assertEquals(-40, Logic.usbDbCap(1))
+        assertEquals(-20, Logic.usbDbCap(10))
+        assertEquals(-6, Logic.usbDbCap(50))
+        assertEquals(0, Logic.usbDbCap(100))
+        assertEquals(0, Logic.usbDbCap(150))
+        assertEquals(-60, Logic.clampUsbDb(0, -10))
+        assertEquals(-60, Logic.clampUsbDb(-30, 0))
+        assertEquals(-6, Logic.clampUsbDb(0, 50))
+        assertEquals(-6, Logic.clampUsbDb(-3, 50))
+        assertEquals(-30, Logic.clampUsbDb(-30, 50))
+        assertEquals(-60, Logic.clampUsbDb(-70, 50))
+        assertEquals(0, Logic.clampUsbDb(5, 100))
+        assertEquals(0, Logic.clampUsbDb(10, 150))
+        assertEquals(-60, Logic.clampUsbDb(-65, 100))
     }
     @Test fun pickApkAssetPrefersMatchingAbiAndFallsBackToUniversal() {
         val assets = listOf(
@@ -386,9 +403,17 @@ class LogicTest {
         assertEquals(false, Logic.showSidePlayer(412, 915))
         assertEquals(true, Logic.showSidePlayer(600, 915))
         assertEquals(true, Logic.showSidePlayer(915, 412))
-        assertEquals(260, Logic.sidePaneWidthDp(600))
+        assertEquals(280, Logic.sidePaneWidthDp(600))
         assertEquals(366, Logic.sidePaneWidthDp(915))
         assertEquals(420, Logic.sidePaneWidthDp(1400))
+        // 最小幅(600dp等)でも右ペイン内側幅からトランスポート5ボタン合計幅が溢れないこと
+        for (w in listOf(560, 600, 640, 650, 720, 840, 915, 1024, 1400)) {
+            val pane = Logic.sidePaneWidthDp(w)
+            val compact = pane < 340
+            val needed = Logic.transportRowWidthDp(compact)
+            assertEquals("overflow normal w=$w pane=$pane need=$needed", true, needed <= Logic.sidePaneInnerWidthDp(pane, compactHeight = false))
+            assertEquals("overflow short w=$w pane=$pane need=$needed", true, needed <= Logic.sidePaneInnerWidthDp(pane, compactHeight = true))
+        }
         // ジャケットサイズは右ペイン幅(-32dp)と画面高さ(38%)の小さい方を [120, 320] に収める
         assertEquals(228, Logic.embeddedPlayerArtSize(260, 915))
         assertEquals(156, Logic.embeddedPlayerArtSize(366, 412))
@@ -635,6 +660,22 @@ class LogicTest {
         assertEquals(false, Logic.shouldPrefetchNext(5_000L, 8_000L, "2", null))
         assertEquals(false, Logic.shouldPrefetchNext(55_000L, 60_000L, null, null))
         assertEquals(false, Logic.shouldPrefetchNext(61_000L, 60_000L, "2", null))
+        // 低メモリ抑制中は残り12秒以内でもプリフェッチしない
+        assertEquals(false, Logic.shouldPrefetchNext(55_000L, 60_000L, "2", null, lowMemorySuppressed = true))
+        assertEquals(true, Logic.isPrefetchSuppressedByMemory(lowMemoryFlag = true, nowMs = 1_000L, suppressUntilMs = 0L))
+        assertEquals(true, Logic.isPrefetchSuppressedByMemory(lowMemoryFlag = false, nowMs = 1_000L, suppressUntilMs = 61_000L))
+        assertEquals(false, Logic.isPrefetchSuppressedByMemory(lowMemoryFlag = false, nowMs = 61_000L, suppressUntilMs = 61_000L))
+        assertEquals(false, Logic.isPrefetchSuppressedByMemory(lowMemoryFlag = false, nowMs = 1_000L, suppressUntilMs = 0L))
+    }
+    @Test fun deferredDailyUpdateCheckLogic() {
+        assertEquals(true, Logic.shouldRunDeferredOrDailyUpdateCheck(autoEnabled = true, deferred = true, lastCheckedDate = "2027-01-01", today = "2027-01-02"))
+        assertEquals(false, Logic.shouldRunDeferredOrDailyUpdateCheck(autoEnabled = true, deferred = true, lastCheckedDate = "2027-01-02", today = "2027-01-02"))
+        assertEquals(false, Logic.shouldRunDeferredOrDailyUpdateCheck(autoEnabled = false, deferred = true, lastCheckedDate = "2027-01-01", today = "2027-01-02"))
+        assertEquals(true, Logic.shouldRunDeferredOrDailyUpdateCheck(autoEnabled = true, deferred = false, lastCheckedDate = "2027-01-01", today = "2027-01-02"))
+        assertEquals(true, Logic.shouldClearDeferredUpdateFlag(autoEnabled = false, deferred = true, lastCheckedDate = "2027-01-01", today = "2027-01-02"))
+        assertEquals(true, Logic.shouldClearDeferredUpdateFlag(autoEnabled = true, deferred = true, lastCheckedDate = "2027-01-02", today = "2027-01-02"))
+        assertEquals(false, Logic.shouldClearDeferredUpdateFlag(autoEnabled = true, deferred = true, lastCheckedDate = "2027-01-01", today = "2027-01-02"))
+        assertEquals(false, Logic.shouldClearDeferredUpdateFlag(autoEnabled = true, deferred = false, lastCheckedDate = "2027-01-02", today = "2027-01-02"))
     }
     @Test fun cacheTrimRespectsCountAndTotalBytes() {
         val entries = listOf(
@@ -654,11 +695,12 @@ class LogicTest {
         val truncated = Logic.oneLineError("a".repeat(20), maxLen = 10)
         assertEquals(10, truncated.length)
         assertEquals(true, truncated.endsWith("…"))
-        val diag = Logic.formatGameDiagLine("Android AudioTrack", 500, 1500, true, 2L, 3L, 1, "ERR\nTIMEOUT")
+        val diag = Logic.formatGameDiagLine("Android AudioTrack", 500, 1500, true, 2L, 3L, 1, "ERR\nTIMEOUT", usbUnderrunsRecent = 1L, atUnderrunsRecent = 0L)
         assertEquals(false, diag.contains('\n'))
         assertEquals(true, diag.contains("出力=Android AudioTrack"))
         assertEquals(true, diag.contains("buf=500-1500ms"))
         assertEquals(true, diag.contains("focus=無視"))
+        assertEquals(true, diag.contains("ur直近(usb=1,at=0)"))
         assertEquals(true, diag.contains("ur累計(usb=2,at=3,切替・シーク含)"))
         assertEquals(true, diag.contains("reconnect=1"))
         assertEquals(true, diag.contains("err=ERR TIMEOUT"))

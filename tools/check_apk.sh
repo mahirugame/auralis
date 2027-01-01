@@ -17,7 +17,7 @@ echo "== xml/admin ($ADMIN_XML)"; "$AAPT" dump xmltree "$1" --file "$ADMIN_XML"
 dex_has() { unzip -p "$1" 'classes*.dex' | LC_ALL=C grep -aF "$2" >/dev/null; }
 if dex_has "$1" 'Lapp/auralis/Admin;'; then echo "dex: Adminクラスの参照あり"; else echo "NG: dexにAdminがない"; exit 1; fi
 # R8有効化後の回帰防止チェック（Manifest登録クラス・Shizukuリフレクション・libavdevice）
-for cls in 'Lapp/auralis/ResumeReceiver;' 'Lapp/auralis/InstallReceiver;' 'Lapp/auralis/PlaybackService;' 'Lapp/auralis/UpdateService;' 'Lrikka/shizuku/Shizuku;' 'Lrikka/shizuku/ShizukuProvider;'; do
+for cls in 'Lapp/auralis/ResumeReceiver;' 'Lapp/auralis/InstallReceiver;' 'Lapp/auralis/NotificationDismissReceiver;' 'Lapp/auralis/PlaybackService;' 'Lapp/auralis/UpdateService;' 'Lrikka/shizuku/Shizuku;' 'Lrikka/shizuku/ShizukuProvider;'; do
   if dex_has "$1" "$cls"; then echo "dex: OK $cls"; else echo "NG: dexに $cls がない（proguard-rules.pro を確認）"; exit 1; fi
 done
 if dex_has "$1" 'newProcess'; then echo "dex: OK newProcess (Shizukuリフレクション文字列)"; else echo "NG: newProcess が見つからない"; exit 1; fi

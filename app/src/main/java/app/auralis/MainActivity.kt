@@ -263,6 +263,9 @@ class MainActivity : ComponentActivity() {
         super.onTrimMemory(level)
         ArtworkRepository.trimMemory(level)
         DsdSource.evictPcm32CacheOnTrim(applicationContext, level)
+        if (Logic.artworkTrimAction(level) >= 2) {
+            PlaybackService.prefetchSuppressUntilMs = android.os.SystemClock.elapsedRealtime() + Logic.PREFETCH_LOW_MEM_COOLDOWN_MS
+        }
     }
 
     /**
@@ -363,7 +366,13 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val today = Logic.localDateKey(now, java.util.TimeZone.getDefault().id)
-            if (!Logic.shouldDailyUpdateCheck(prefs.getBoolean("autoUpdate", true), prefs.getString("updateCheckedDate", null), today)) return
+            val autoEnabled = prefs.getBoolean("autoUpdate", true)
+            val checkedDate = prefs.getString("updateCheckedDate", null)
+            val deferred = prefs.getBoolean("updateCheckDeferred", false)
+            if (Logic.shouldClearDeferredUpdateFlag(autoEnabled, deferred, checkedDate, today)) {
+                prefs.edit().remove("updateCheckDeferred").apply()
+            }
+            if (!Logic.shouldRunDeferredOrDailyUpdateCheck(autoEnabled, deferred, checkedDate, today)) return
             if (Logic.isUpdateCooldownActive(prefs.getLong("updateCooldownUntil", 0L), now)) return
             if (!PlaybackService.dailyCheckRunning.compareAndSet(false, true)) return
             try {

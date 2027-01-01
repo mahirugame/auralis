@@ -1,4 +1,12 @@
 # 更新履歴
+## 0.5.2-beta (versionCode 15)
+- 修正: 再生中・一時停止中にメディア通知をスワイプで消去した際、再表示されない問題を修正しました。`deleteIntent` を軽量 `BroadcastReceiver`（`NotificationDismissReceiver`・`exported="false"`・ProGuard `-keep` および `check_apk.sh` 検証対象）へ変更し、`stopping`/`suppressed` ガード付きのうえ 200ms 遅延後に1回だけ存在確認して `cancel(ID)` → `startForeground(ID, n)` で再投稿します。`×` 完全停止ボタン押下までは一時停止中も通知再表示を維持し、実際の再投稿成功時のみ `lastDismissRepostMs` を更新してループ抑止（`minIntervalMs=1,000ms`）を保ちます（実機未検証）
+- 修正: USB PCM音量（`usbDb`）について、`Library.kt` スライダー UI 側と `UsbSink` 実出力側（`handleBuffer` / `dbListener` / `configure` / `cap` 変更追随）の双方で `Logic.clampUsbDb`（`cap%` 換算上限）によるクランプを徹底し、設定スライダーや `SharedPreferences` 経由で音量上限を超えて `0 dB` まで上げられる経路を塞ぎました（実機未検証）
+- 改善: `usb.c` および `AudioTrack` のアンダーランカウンタに曲切替/`flush` でリセットされる直近窓カウンタ（`underrunsRecent` / `resetUnderrunsRecent`）を追加し、`-60 dB` ミュート中は `Usb.mute(true)` で増加ノイズを抑止したうえ、1行診断コピーで「ur直近」と「ur累計」を分離表示するようにしました（実機未検証）
+- 改善: ワイド表示の右ペイン再生画面（`compactControls`）で、シャッフル・リピート等の見た目のアイコンサイズ（22dp）を維持したままタップ領域を48dp幅へ確保し、最小右ペイン幅を `280dp`・狭幅時 `playBtn` を `48dp`（5ボタン合計 `240dp`）に調整して溢れを解消しました（実機未検証）
+- 改善: `onTrimMemory` の低メモリ退避（`RUNNING_LOW` 以上）受信後60秒間および `ActivityManager.MemoryInfo.lowMemory` 時は、1秒周期 `tick` を止めずに次曲プリフェッチのみ自動抑制してゲーム併用時のピークメモリを抑えます（実機未検証）
+- 改善: BG再生中に保留された日次更新チェック（`updateCheckDeferred`）について、自動確認OFFまたは当日確認済みで残留したフラグをフォアグラウンド復帰時に整理し、復帰後1回だけ実行・同一版は再通知しない挙動を明確化しました（実機未検証）
+- 改善: `lintDebug` の実害・整理しやすい警告を解消しました（`PlaybackNotification.kt` の `ObsoleteSdkInt`、`AndroidManifest.xml` の `supportsRtl="true"`、`notif_small.xml`/`notif_big.xml` の `contentDescription` 文字列リソース化と `baselineAligned="false"`）
 ## 0.5.1-beta (versionCode 14)
 - 修正: アプリ起動中にハードウェア音量ボタンで音量を変更した際、`setStreamVolume` に `AudioManager.FLAG_SHOW_UI` が渡されていなかったためシステム音量バーが表示されなくなる不具合を修正しました（音量上限 `cap%` の制限と USB PCM 音量の追随、および `ACTION_UP` 消費は維持。実機未検証）
 - 改善: 表示サイズを小さくしたときや横向き等で再生バーが右側に移動するワイド表示では、右側に拡大された再生画面（`PlayerScreen`）をそのまま常設表示するようにしました。狭い右ペインでも操作ボタン・下部アイコンがはみ出さないよう調整し、音量上限スライダーと全画面展開ボタン・安全な戻る操作・キュー表示に対応しています（実機未検証）

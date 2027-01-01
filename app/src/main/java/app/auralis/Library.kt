@@ -256,9 +256,26 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
                 dismissButton = { IconLabelButton({ usbConfirm = false }, IconClose, "やめる") })
             Text("実機未検証の機能。EQは効きません。DSD(DoP/ネイティブ)は音量を下げられないので、DAC側の音量を最小にしてから使用。切替後はアプリを再起動", color = StatusColors.warning)
             IconLabelButton({ Usb.request(ctx) }, IconOpen, "USB DACの使用を許可")
-            var db by remember(n) { mutableFloatStateOf(p.getInt("usbDb", -30).toFloat()) }
-            Text("USB PCM音量: ${db.toInt()} dB（0 dBが最大。-60で出力停止）")
-            Slider(db, { db = it; p.edit().putInt("usbDb", it.toInt()).apply() }, valueRange = -60f..0f)
+            var capNow by remember(n) { mutableIntStateOf(p.getInt("cap", 100).coerceIn(0, 100)) }
+            var db by remember(n) { mutableFloatStateOf(Logic.clampUsbDb(p.getInt("usbDb", -30), capNow).toFloat()) }
+            DisposableEffect(p) {
+                val l = android.content.SharedPreferences.OnSharedPreferenceChangeListener { sp, k ->
+                    if (k == null || k == "cap" || k == "usbDb") {
+                        val c = sp.getInt("cap", 100).coerceIn(0, 100)
+                        capNow = c
+                        db = Logic.clampUsbDb(sp.getInt("usbDb", -30), c).toFloat()
+                    }
+                }
+                p.registerOnSharedPreferenceChangeListener(l)
+                onDispose { p.unregisterOnSharedPreferenceChangeListener(l) }
+            }
+            val dbCap = Logic.usbDbCap(capNow)
+            Text("USB PCM音量: ${db.toInt()} dB（上限 ${dbCap} dB / 音量上限 ${capNow}%・-60で出力停止）")
+            Slider(db, {
+                val clamped = Logic.clampUsbDb(it.toInt(), capNow)
+                db = clamped.toFloat()
+                p.edit().putInt("usbDb", clamped).apply()
+            }, valueRange = -60f..0f)
             listOf("pcm" to "PCM変換", "dop" to "DoP", "native" to "ネイティブDSD").forEach { (k, label) ->
                 IconLabelButton({ p.edit().putString("dsdOut", k).apply(); n++ }, if (p.getString("dsdOut", "pcm") == k) IconCheck else IconMusicNote, "DSF/DFF:" + label)
             }
@@ -282,6 +299,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             IconLabelButton({
                 val (minUs, maxUs) = Logic.pcmBufferUs(p.getBoolean("bigBuf", false))
                 val usbUr = runCatching { if (p.getBoolean("usbActive", false)) Usb.underruns() else 0L }.getOrDefault(0L)
+                val usbUrRecent = runCatching { if (p.getBoolean("usbActive", false)) Usb.underrunsRecent() else 0L }.getOrDefault(0L)
                 val line = Logic.formatGameDiagLine(
                     backend = (if (p.getBoolean("usbActive", false)) p.getString("usbState", null) else p.getString("backendNow", null)) ?: "-",
                     bufMinMs = minUs / 1000,
@@ -290,7 +308,9 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
                     usbUnderruns = usbUr,
                     atUnderruns = p.getLong("atUnderruns", 0L),
                     usbReconnects = p.getInt("usbReconnects", 0),
-                    lastError = p.getString("lastError", "").orEmpty()
+                    lastError = p.getString("lastError", "").orEmpty(),
+                    usbUnderrunsRecent = usbUrRecent,
+                    atUnderrunsRecent = p.getLong("atUnderrunsRecent", 0L)
                 )
                 ctx.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("auralis-diag", line))
@@ -398,6 +418,7 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
             IconLabelButton({
                 val (minUs, maxUs) = Logic.pcmBufferUs(p.getBoolean("bigBuf", false))
                 val usbUr = runCatching { if (p.getBoolean("usbActive", false)) Usb.underruns() else 0L }.getOrDefault(0L)
+                val usbUrRecent = runCatching { if (p.getBoolean("usbActive", false)) Usb.underrunsRecent() else 0L }.getOrDefault(0L)
                 val line = Logic.formatGameDiagLine(
                     backend = (if (p.getBoolean("usbActive", false)) p.getString("usbState", null) else p.getString("backendNow", null)) ?: "-",
                     bufMinMs = minUs / 1000,
@@ -406,7 +427,9 @@ private fun Settings(p: SharedPreferences, toggleTheme: () -> Unit, vm: MainView
                     usbUnderruns = usbUr,
                     atUnderruns = p.getLong("atUnderruns", 0L),
                     usbReconnects = p.getInt("usbReconnects", 0),
-                    lastError = p.getString("lastError", "").orEmpty()
+                    lastError = p.getString("lastError", "").orEmpty(),
+                    usbUnderrunsRecent = usbUrRecent,
+                    atUnderrunsRecent = p.getLong("atUnderrunsRecent", 0L)
                 )
                 ctx.getSystemService(android.content.ClipboardManager::class.java)
                     .setPrimaryClip(android.content.ClipData.newPlainText("auralis-diag", line))

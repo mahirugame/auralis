@@ -6,6 +6,7 @@
 -keep class app.auralis.Admin { *; }
 -keep class app.auralis.ResumeReceiver { *; }
 -keep class app.auralis.InstallReceiver { *; }
+-keep class app.auralis.NotificationDismissReceiver { *; }
 -keep class app.auralis.PlaybackService { *; }
 -keep class app.auralis.UpdateService { *; }
 

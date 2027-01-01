@@ -208,12 +208,12 @@ private fun Controls(vm: MainViewModel, rev: Int, compactControls: Boolean = fal
     SignalPath()
     val isPlaying = pl.playWhenReady && pl.playbackState != Player.STATE_ENDED
     // 大きなトランスポート行: シャッフル / 前へ / 再生(中央・大きく) / 次へ / リピート。選択中は色と図形の両方で示す
-    val sideBtnW = if (compactControls) 44.dp else 48.dp
+    val sideBtnW = 48.dp
     val sideBtnH = 48.dp
     val sideIcon = if (compactControls) 22.dp else 28.dp
     val skipBtn = if (compactControls) 48.dp else 56.dp
     val skipIcon = if (compactControls) 28.dp else 36.dp
-    val playBtn = if (compactControls) 52.dp else 72.dp
+    val playBtn = if (compactControls) 48.dp else 72.dp
     val playIcon = if (compactControls) 30.dp else 44.dp
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
         val shuffleSource = rememberPressSource()

@@ -16,9 +16,12 @@ object Usb {
     external fun open(fd: Int, hz: Int, channels: Int, bits: Int, mode: Int): Int
     external fun close()
     external fun pause(p: Boolean)
+    external fun mute(m: Boolean)
     external fun flush()
     external fun played(): Long
     external fun underruns(): Long
+    external fun underrunsRecent(): Long
+    external fun resetUnderrunsRecent()
     external fun pending(): Boolean
     external fun write(b: ByteBuffer, off: Int, len: Int, width: Int, isFloat: Boolean, gain: Float): Int
 
@@ -73,9 +76,14 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     private var ending = false
     private var playing = false
     private var muted = false
-    @Volatile private var cachedUsbDb = prefs.getInt("usbDb", -30).coerceIn(-60, 0)
+    @Volatile private var cachedCap = prefs.getInt("cap", 100).coerceIn(0, 100)
+    @Volatile private var cachedUsbDb = Logic.clampUsbDb(prefs.getInt("usbDb", -30), cachedCap)
     private val dbListener = SharedPreferences.OnSharedPreferenceChangeListener { sp, k ->
-        if (k == "usbDb") cachedUsbDb = sp.getInt("usbDb", -30).coerceIn(-60, 0)
+        if (k == null || k == "usbDb" || k == "cap") {
+            val c = sp.getInt("cap", 100).coerceIn(0, 100)
+            cachedCap = c
+            cachedUsbDb = Logic.clampUsbDb(sp.getInt("usbDb", -30), c)
+        }
     }
     init {
         prefs.registerOnSharedPreferenceChangeListener(dbListener)
@@ -93,7 +101,8 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
         if (direct && wanted == opened && Usb.ready(ctx)) { ending = false; return }
         close()
         opened = wanted
-        cachedUsbDb = prefs.getInt("usbDb", -30).coerceIn(-60, 0)
+        cachedCap = prefs.getInt("cap", 100).coerceIn(0, 100)
+        cachedUsbDb = Logic.clampUsbDb(prefs.getInt("usbDb", -30), cachedCap)
         if (!Usb.ready(ctx)) prefs.edit().putString("usbState", Usb.why(ctx)).apply()
         dsd = if (inputFormat.sampleRate % 100 == 1 || inputFormat.sampleRate % 100 == 2) inputFormat.sampleRate % 100 else 0
         rate = inputFormat.sampleRate - dsd
@@ -124,13 +133,13 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun handleBuffer(buffer: ByteBuffer, presentationTimeUs: Long, encodedAccessUnitCount: Int): Boolean {
         if (!direct) return super.handleBuffer(buffer, presentationTimeUs, encodedAccessUnitCount)
         if (startUs == Long.MIN_VALUE) startUs = presentationTimeUs - Usb.played() * 1_000_000 / rate
-        val db = cachedUsbDb.coerceIn(-60, 0)
+        val db = Logic.clampUsbDb(cachedUsbDb, cachedCap)
         if (dsd == 0 && db <= -60) {
             // -60dB継続中の毎バッファflush連打を防ぎ、ミュート遷移時のみ1回flushする
-            if (Logic.shouldFlushOnMute(false, db, muted)) { Usb.flush(); muted = true }
+            if (Logic.shouldFlushOnMute(false, db, muted)) { Usb.mute(true); Usb.flush(); muted = true }
             return false
         }
-        muted = false
+        if (muted) { Usb.mute(false); muted = false }
         // 安全のため初期値は-30dB。0dBでビット一致
         val gain = if (dsd != 0) 1f else volume * Logic.dbToGain(db)
         val n = Usb.write(buffer, buffer.position(), buffer.remaining(), width, false, gain.coerceIn(0f, 1f))
@@ -147,8 +156,15 @@ class UsbSink(private val ctx: Context, private val android: AudioSink) : Forwar
     override fun isEnded() = if (direct) ending && !Usb.pending() else super.isEnded()
     override fun hasPendingData() = if (direct) Usb.pending() else super.hasPendingData()
     override fun handleDiscontinuity() { if (direct) startUs = Long.MIN_VALUE else super.handleDiscontinuity() }
-    override fun flush() { if (direct) Usb.flush(); startUs = Long.MIN_VALUE; ending = false; muted = false; super.flush() }
-    private fun close() { if (direct) { Usb.close(); prefs.edit().putBoolean("usbActive", false).apply() }; direct = false; conn?.close(); conn = null; startUs = Long.MIN_VALUE; ending = false; muted = false }
+    override fun flush() {
+        if (direct) {
+            val stillMuted = dsd == 0 && Logic.clampUsbDb(cachedUsbDb, cachedCap) <= -60
+            if (!stillMuted) Usb.mute(false)
+            Usb.flush()
+        }
+        startUs = Long.MIN_VALUE; ending = false; muted = false; super.flush()
+    }
+    private fun close() { if (direct) { Usb.mute(false); Usb.close(); prefs.edit().putBoolean("usbActive", false).apply() }; direct = false; conn?.close(); conn = null; startUs = Long.MIN_VALUE; ending = false; muted = false }
     override fun reset() { close(); super.reset() }
     override fun release() { prefs.unregisterOnSharedPreferenceChangeListener(dbListener); close(); super.release() }
 }

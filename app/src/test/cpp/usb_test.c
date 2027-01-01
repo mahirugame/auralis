@@ -96,7 +96,11 @@ static void *flusher_stress(void *p) {
     (void)p;
     while (!stress_stop) {
         CALL(flush)(&env, 0);
+        CALL(mute)(&env, 0, 1);
         (void)CALL(underruns)(&env, 0);
+        (void)CALL(underrunsRecent)(&env, 0);
+        CALL(mute)(&env, 0, 0);
+        CALL(resetUnderrunsRecent)(&env, 0);
         usleep(50);
     }
     return NULL;
@@ -149,20 +153,45 @@ int main(void) {
     /* アンダーランカウンタ: paused中・十分ありでは増えず、不足時のみ増加する */
     { reset(1); assert(start(3, 96000, 2, 24, 0) == 4);
       assert(CALL(underruns)(&env, 0) == 0);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
       unsigned char o[64];
       paused = 1; pthread_mutex_lock(&mx); fill(o, 4); pthread_mutex_unlock(&mx);
       assert(CALL(underruns)(&env, 0) == 0);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
       unsigned char pcm[64] = {0}; for (int k = 0; k < 64; k += 4) { pcm[k+1] = 1; pcm[k+2] = 2; pcm[k+3] = 3; }
       /* guard を通す十分な正弦波データを入れる */
       static int16_t sine[4096]; for (int k = 0; k < 4096; k++) sine[k] = (int16_t)(sinf((float)k / 20.0f) * 20000);
       size = sizeof sine; assert(CALL(write)(&env, 0, sine, 0, sizeof sine, 2, 0, 1) == sizeof sine);
       paused = 0; pthread_mutex_lock(&mx); assert(fill(o, 4) == 4); pthread_mutex_unlock(&mx);
       assert(CALL(underruns)(&env, 0) == 0);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
       CALL(flush)(&env, 0);
       pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
       assert(CALL(underruns)(&env, 0) == 1);
+      assert(CALL(underrunsRecent)(&env, 0) == 1);
       pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
       assert(CALL(underruns)(&env, 0) == 2);
+      assert(CALL(underrunsRecent)(&env, 0) == 2);
+      /* 曲切替相当の resetUnderrunsRecent は直近のみ 0 にし、累計は維持する */
+      CALL(resetUnderrunsRecent)(&env, 0);
+      assert(CALL(underruns)(&env, 0) == 2);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
+      pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 3);
+      assert(CALL(underrunsRecent)(&env, 0) == 1);
+      /* flush も直近をリセットし、累計は維持する */
+      CALL(flush)(&env, 0);
+      assert(CALL(underruns)(&env, 0) == 3);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
+      /* -60dB ミュート中は空リングでも underruns / underruns_recent が増えない */
+      CALL(mute)(&env, 0, 1);
+      pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 3);
+      assert(CALL(underrunsRecent)(&env, 0) == 0);
+      CALL(mute)(&env, 0, 0);
+      pthread_mutex_lock(&mx); assert(fill(o, 4) == 0); pthread_mutex_unlock(&mx);
+      assert(CALL(underruns)(&env, 0) == 4);
+      assert(CALL(underrunsRecent)(&env, 0) == 1);
       stop(); }
     /* フルスピードUAC1: 48kHz/16bitで192バイト、44.1kHzで180バイトちょうど */
     speed = LIBUSB_SPEED_FULL;

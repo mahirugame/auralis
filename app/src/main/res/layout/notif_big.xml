@@ -7,12 +7,12 @@
       <TextView android:id="@+id/title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Title" android:maxLines="1" android:ellipsize="end"/>
       <TextView android:id="@+id/artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info" android:maxLines="1" android:ellipsize="end"/>
     </LinearLayout>
-    <ImageButton android:id="@+id/stop" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="top|end" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_close" android:scaleType="centerInside" android:padding="14dp" android:contentDescription="停止して閉じる" android:layout_marginStart="8dp"/>
+    <ImageButton android:id="@+id/stop" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="top|end" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_close" android:scaleType="centerInside" android:padding="14dp" android:contentDescription="@string/notif_stop_close" android:layout_marginStart="8dp"/>
   </LinearLayout>
   <FrameLayout android:layout_width="match_parent" android:layout_height="28dp" android:layout_marginTop="2dp">
     <ProgressBar android:id="@+id/bar" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="6dp" android:minHeight="0dp" android:padding="0dp" android:progressDrawable="@drawable/notif_progress" android:max="1000" android:layout_gravity="center_vertical"/>
     <!-- 再生バーを押した所へ移動するための透明な区切り -->
-    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:layoutDirection="ltr" android:importantForAccessibility="noHideDescendants">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:baselineAligned="false" android:orientation="horizontal" android:layoutDirection="ltr" android:importantForAccessibility="noHideDescendants">
       <FrameLayout android:id="@+id/seek0" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
       <FrameLayout android:id="@+id/seek1" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
       <FrameLayout android:id="@+id/seek2" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"/>
@@ -40,15 +40,15 @@
     <Chronometer android:id="@+id/left" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Compat.Notification.Info"/>
   </LinearLayout>
   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
-    <ImageButton android:id="@+id/shuffle" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_shuffle_off" android:scaleType="center" android:contentDescription="ランダム再生"/>
+    <ImageButton android:id="@+id/shuffle" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_shuffle_off" android:scaleType="center" android:contentDescription="@string/notif_shuffle"/>
     <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
-    <ImageButton android:id="@+id/prev" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_prev" android:scaleType="center" android:contentDescription="前へ"/>
+    <ImageButton android:id="@+id/prev" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_prev" android:scaleType="center" android:contentDescription="@string/notif_prev"/>
     <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
-    <ImageButton android:id="@+id/play" android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/notif_play_bg" android:src="@drawable/ic_notif_play" android:scaleType="center" android:contentDescription="再生"/>
+    <ImageButton android:id="@+id/play" android:layout_width="44dp" android:layout_height="44dp" android:background="@drawable/notif_play_bg" android:src="@drawable/ic_notif_play" android:scaleType="center" android:contentDescription="@string/notif_play"/>
     <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
-    <ImageButton android:id="@+id/next" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_next" android:scaleType="center" android:contentDescription="次へ"/>
+    <ImageButton android:id="@+id/next" android:layout_width="44dp" android:layout_height="44dp" android:background="?android:attr/selectableItemBackgroundBorderless" android:src="@drawable/ic_notif_next" android:scaleType="center" android:contentDescription="@string/notif_next"/>
     <FrameLayout android:layout_width="0dp" android:layout_height="1dp" android:layout_weight="1"/>
-    <ImageButton android:id="@+id/repeat" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_repeat_off" android:scaleType="center" android:contentDescription="リピート"/>
+    <ImageButton android:id="@+id/repeat" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/notif_toggle_off" android:src="@drawable/ic_repeat_off" android:scaleType="center" android:contentDescription="@string/notif_repeat"/>
   </LinearLayout>
   <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal">
     <ImageView android:layout_width="18dp" android:layout_height="18dp" android:src="@drawable/ic_notif_queue" android:contentDescription="@null"/>

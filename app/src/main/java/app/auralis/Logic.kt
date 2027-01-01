@@ -407,12 +407,16 @@ object Logic {
         val ceiling = cap(maxSteps, capPercent)
         return (current + delta).coerceIn(0, ceiling)
     }
-    /** USB PCM 音量(dB)の1段移動。cap%上限を dB 上限へ換算してクランプする（増幅しない） */
-    fun usbDbStep(currentDb: Int, delta: Int, capPercent: Int): Int {
+    /** cap% (0..100) を USB PCM 音量の上限 dB (-60..0) へ換算する（増幅しない） */
+    fun usbDbCap(capPercent: Int): Int {
         val p = capPercent.coerceIn(0, 100)
-        val ceilingDb = if (p >= 100) 0 else if (p <= 0) -60 else (20.0 * Math.log10(p / 100.0)).toInt().coerceIn(-60, 0)
-        return (currentDb + delta * 3).coerceIn(-60, ceilingDb)
+        return if (p >= 100) 0 else if (p <= 0) -60 else (20.0 * Math.log10(p / 100.0)).toInt().coerceIn(-60, 0)
     }
+    /** USB PCM 音量(dB)を [-60, usbDbCap(capPercent)] の範囲にクランプする（増幅しない） */
+    fun clampUsbDb(db: Int, capPercent: Int): Int = db.coerceIn(-60, usbDbCap(capPercent))
+    /** USB PCM 音量(dB)の1段移動。cap%上限を dB 上限へ換算してクランプする（増幅しない） */
+    fun usbDbStep(currentDb: Int, delta: Int, capPercent: Int): Int =
+        clampUsbDb(currentDb + delta * 3, capPercent)
     /** Avoid linking an Android 13 permission name into code paths for Android 9–12. */
     fun audioReadPermissionName(sdk: Int) = if (sdk >= 33) "android.permission.READ_MEDIA_AUDIO" else "android.permission.READ_EXTERNAL_STORAGE"
     /** ファイル選択で開いた曲は個別の権限、ライブラリの曲はメディア権限で判定 */
@@ -427,7 +431,13 @@ object Logic {
     /** 600dp以上か横向きなら2列 */
     fun isWide(widthDp: Int, heightDp: Int) = widthDp >= 600 || widthDp > heightDp
     /** 右ペイン（2列表示時の再生側）の幅(dp) */
-    fun sidePaneWidthDp(widthDp: Int) = (widthDp * 2 / 5).coerceIn(260, 420)
+    fun sidePaneWidthDp(widthDp: Int) = (widthDp * 2 / 5).coerceIn(280, 420)
+    /** 右ペイン内の Controls 実効幅(dp)。外側 padding(通常8*2 / 低高4*2) + Panel(8*2) を差し引く */
+    fun sidePaneInnerWidthDp(paneWidthDp: Int, compactHeight: Boolean): Int =
+        paneWidthDp - (if (compactHeight) 8 else 16) - 16
+    /** トランスポート行の5ボタン合計幅(dp) */
+    fun transportRowWidthDp(compactControls: Boolean): Int =
+        if (compactControls) 48 + 48 + 48 + 48 + 48 else 48 + 56 + 72 + 56 + 48
     /** 再生バーが右側に移動するワイド表示では、右側に拡大された再生画面をそのまま表示する */
     fun showSidePlayer(widthDp: Int, heightDp: Int) = isWide(widthDp, heightDp)
     /** 右ペイン常設の再生画面におけるジャケットの大きさ(dp) */
@@ -476,7 +486,14 @@ object Logic {
     /** 通知の再生中表示判定。playWhenReady かつ STATE_ENDED(4) 以外なら再生中として扱う（アイコン・時計統一） */
     fun notifPlaying(playWhenReady: Boolean, playbackState: Int, stateEnded: Int = 4): Boolean =
         playWhenReady && playbackState != stateEnded
-    /** 再生中の通知がスワイプ消去(deleteIntent)された際、即再表示すべきか判定（完全停止中・非再生・連打ループ防止） */
+    /** 通知スワイプ消去後の遅延再表示時間（150〜300msの範囲） */
+    const val DISMISS_REPOST_DELAY_MS = 200L
+    /** onTrimMemory 低メモリ通知後に次曲プリフェッチを一時停止する時間 */
+    const val PREFETCH_LOW_MEM_COOLDOWN_MS = 60_000L
+    /** 軽量 BroadcastReceiver 時点でスワイプ再表示処理へ進めてよいか判定 */
+    fun shouldAllowDismissBroadcast(running: Boolean, stopping: Boolean, suppressed: Boolean): Boolean =
+        running && !stopping && !suppressed
+    /** 通知がスワイプ消去(deleteIntent)された際、再表示すべきか判定（再生中・一時停止中とも × 完全停止まで維持、連打ループ防止） */
     fun shouldRepostDismissedNotification(
         stopping: Boolean,
         suppressed: Boolean,
@@ -486,7 +503,7 @@ object Logic {
         lastRepostMs: Long,
         minIntervalMs: Long = 1_000L
     ): Boolean {
-        if (stopping || suppressed || !playing || !hasMedia) return false
+        if (stopping || suppressed || !hasMedia) return false
         if (lastRepostMs > 0L && nowMs - lastRepostMs in 0 until minIntervalMs) return false
         return true
     }
@@ -602,9 +619,26 @@ object Logic {
         level == 20 || level == 5 -> 1 // UI_HIDDEN/RUNNING_MODERATE
         else -> 0
     }
-    /** 次曲プリフェッチを行うか（残り12秒以内で未先読みの次曲があるとき） */
-    fun shouldPrefetchNext(posMs: Long, durMs: Long, nextId: String?, lastPrefetchedId: String?): Boolean =
-        !nextId.isNullOrEmpty() && nextId != lastPrefetchedId && durMs > 10_000L && (durMs - posMs) in 0L..12_000L
+    /** 低メモリ状態または onTrimMemory クールダウン中なら次曲プリフェッチを抑止する */
+    fun isPrefetchSuppressedByMemory(lowMemoryFlag: Boolean, nowMs: Long, suppressUntilMs: Long): Boolean =
+        lowMemoryFlag || (suppressUntilMs > 0L && nowMs < suppressUntilMs)
+    /** 次曲プリフェッチを行うか（残り12秒以内で未先読みの次曲があり、低メモリ抑止中でないとき） */
+    fun shouldPrefetchNext(
+        posMs: Long,
+        durMs: Long,
+        nextId: String?,
+        lastPrefetchedId: String?,
+        lowMemorySuppressed: Boolean = false
+    ): Boolean =
+        !lowMemorySuppressed && !nextId.isNullOrEmpty() && nextId != lastPrefetchedId && durMs > 10_000L && (durMs - posMs) in 0L..12_000L
+    /** 保留フラグ updateCheckDeferred があるときに、不要な残留フラグを片付けるべきか判定 */
+    fun shouldClearDeferredUpdateFlag(autoEnabled: Boolean, deferred: Boolean, lastCheckedDate: String?, today: String): Boolean =
+        deferred && (!autoEnabled || !shouldDailyUpdateCheck(autoEnabled, lastCheckedDate, today))
+    /** BG再生中に保留された日次更新チェックをフォアグラウンド復帰時に実行してよいか判定 */
+    fun shouldRunDeferredOrDailyUpdateCheck(autoEnabled: Boolean, deferred: Boolean, lastCheckedDate: String?, today: String): Boolean {
+        if (!autoEnabled) return false
+        return deferred && lastCheckedDate != today || shouldDailyUpdateCheck(autoEnabled, lastCheckedDate, today)
+    }
     /** キャッシュ一覧 (name, lastModified, size) を新しい順に残し、件数・合計容量上限を超える削除対象名を返す */
     fun selectCacheFilesToDelete(entries: List<Triple<String, Long, Long>>, maxCount: Int, maxTotalBytes: Long): List<String> {
         val sorted = entries.sortedByDescending { it.second }
@@ -632,9 +666,11 @@ object Logic {
         usbUnderruns: Long,
         atUnderruns: Long,
         usbReconnects: Int,
-        lastError: String
+        lastError: String,
+        usbUnderrunsRecent: Long = 0L,
+        atUnderrunsRecent: Long = 0L
     ): String {
         val err = lastError.replace(Regex("""\s+"""), " ").trim().ifEmpty { "なし" }
-        return "Auralis診断 | 出力=$backend | buf=${bufMinMs}-${bufMaxMs}ms | focus=${if (ignoreFocus) "無視" else "通常"} | ur累計(usb=$usbUnderruns,at=$atUnderruns,切替・シーク含) | reconnect=$usbReconnects | err=$err"
+        return "Auralis診断 | 出力=$backend | buf=${bufMinMs}-${bufMaxMs}ms | focus=${if (ignoreFocus) "無視" else "通常"} | ur直近(usb=$usbUnderrunsRecent,at=$atUnderrunsRecent) | ur累計(usb=$usbUnderruns,at=$atUnderruns,切替・シーク含) | reconnect=$usbReconnects | err=$err"
     }
 }

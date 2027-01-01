@@ -18,12 +18,15 @@ static unsigned char *ring, *buf[NX], fbb[64];
 static size_t rd, wr; static pthread_mutex_t mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t ctrl_mx = PTHREAD_MUTEX_INITIALIZER;
 static pthread_t th; static _Atomic int run, paused, active; static long long played;
+static _Atomic int muted;
 static int acn = -1, ifn, frame, rate, pps, maxp, sub, ch, raw; static double fpp, acc;
 static int devres; static _Atomic int mono2; static uint32_t seed = 1;
 static int lens[NX], threaded, dop, phase; static _Atomic int errors;
 static _Atomic int broken; static size_t verified; static int prevs[2], jumps[2], seen;
 /* セッション開始(start_ex)からの累積アンダーラン回数（曲切替・シーク直後の不足も含む） */
 static _Atomic unsigned long long underruns;
+/* 直近窓（現在の曲・直近flush以降）のアンダーラン回数（曲切替/flush/start_exでリセット） */
+static _Atomic unsigned long long underruns_recent;
 static void free_buffers(void) {
     free(ring); ring = NULL;
     for (int i = 0; i < NX; i++) { free(buf[i]); buf[i] = NULL; }
@@ -50,8 +53,12 @@ static int guard(int32_t v) {
 }
 /* n フレーム分を作る。不足分は無音。DoPは無音も含めてマーカーをここで付け直す */
 static size_t fill(unsigned char *d, size_t n) {
-    size_t have = (!ring || broken) ? 0 : (verified - rd) / frame, take = paused ? 0 : have < n ? have : n;
-    if (!paused && !broken && ring && have < n) atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
+    int is_muted = atomic_load_explicit(&muted, memory_order_relaxed);
+    size_t have = (!ring || broken) ? 0 : (verified - rd) / frame, take = (paused || is_muted) ? 0 : have < n ? have : n;
+    if (!paused && !is_muted && !broken && ring && have < n) {
+        atomic_fetch_add_explicit(&underruns, 1, memory_order_relaxed);
+        atomic_fetch_add_explicit(&underruns_recent, 1, memory_order_relaxed);
+    }
     size_t bytes = take * frame;
     if (bytes > 0) {
         size_t pos = rd & RING_MASK;
@@ -247,7 +254,9 @@ static int start_ex(int fd, int hz, int channels, int bits, int mode, int is_mon
     if (!alloc_buffers()) { pthread_mutex_unlock(&mx); err = -4; goto fail1; }
     mono2 = is_mono2;
     rd = wr = 0; verified = 0; seen = jumps[0] = jumps[1] = 0; played = 0; paused = 1; run = 1; active = 0; broken = 0;
+    atomic_store_explicit(&muted, 0, memory_order_relaxed);
     atomic_store_explicit(&underruns, 0, memory_order_relaxed);
+    atomic_store_explicit(&underruns_recent, 0, memory_order_relaxed);
     pthread_mutex_unlock(&mx);
     for (int i = 0; i < NX && !broken; i++) {
         if (!(xf[i] = libusb_alloc_transfer(NP))) { broken = 1; break; }
@@ -290,9 +299,11 @@ J(jint, open)(JNIEnv *e, jobject o, jint fd, jint hz, jint c, jint bits, jint mo
 }
 J(void, close)(JNIEnv *e, jobject o) { stop(); }
 J(void, pause)(JNIEnv *e, jobject o, jboolean p) { paused = p; }
+J(void, mute)(JNIEnv *e, jobject o, jboolean m) { atomic_store_explicit(&muted, m ? 1 : 0, memory_order_relaxed); }
 J(void, flush)(JNIEnv *e, jobject o) {
     pthread_mutex_lock(&ctrl_mx);
     pthread_mutex_lock(&mx); rd = wr; verified = wr; seen = jumps[0] = jumps[1] = 0; played = 0; memset(lens, 0, sizeof lens); pthread_mutex_unlock(&mx);
+    atomic_store_explicit(&underruns_recent, 0, memory_order_relaxed);
     /* 送信済みの古い音を取り消す。コールバックが無音/新しいデータで再送する */
     for (int i = 0; h && i < NX; i++) if (xf[i]) libusb_cancel_transfer(xf[i]);
     pthread_mutex_unlock(&ctrl_mx);
@@ -302,6 +313,12 @@ J(jlong, played)(JNIEnv *e, jobject o) {
 }
 J(jlong, underruns)(JNIEnv *e, jobject o) {
     return (jlong)atomic_load_explicit(&underruns, memory_order_relaxed);
+}
+J(jlong, underrunsRecent)(JNIEnv *e, jobject o) {
+    return (jlong)atomic_load_explicit(&underruns_recent, memory_order_relaxed);
+}
+J(void, resetUnderrunsRecent)(JNIEnv *e, jobject o) {
+    atomic_store_explicit(&underruns_recent, 0, memory_order_relaxed);
 }
 J(jboolean, pending)(JNIEnv *e, jobject o) {
     pthread_mutex_lock(&mx);

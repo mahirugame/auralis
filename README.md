@@ -1,4 +1,4 @@
-# Auralis 0.5.1-beta
+# Auralis 0.5.2-beta
 Android向けの音楽プレイヤーです(試験公開版)。
 
 ## ⚠ 利用前に必ずお読みください

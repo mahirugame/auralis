@@ -1,4 +1,10 @@
 <resources>
     <string name="admin_label">Auralis</string>
     <string name="admin_desc">有効中はAuralisをそのままアンインストールできません。端末の設定やアプリ内から解除できます。</string>
+    <string name="notif_play">再生</string>
+    <string name="notif_next">次へ</string>
+    <string name="notif_prev">前へ</string>
+    <string name="notif_shuffle">ランダム再生</string>
+    <string name="notif_repeat">リピート</string>
+    <string name="notif_stop_close">停止して閉じる</string>
 </resources>

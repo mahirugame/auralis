@@ -31,11 +31,11 @@ val hasReleaseSigning = !msettingsStore.isNullOrBlank() &&
 // -PabiSplit=true のときだけ ABI 分割 APK を生成する（既定 false で 0.5-beta 移行期間・エミュレーター CI 互換を維持）
 val enableAbiSplit = providers.gradleProperty("abiSplit").map(String::toBoolean).getOrElse(false)
 // 次版リリースでは 14 に上げる（ABI 分割有効時は base * 10 + abiOffset -> 140..144 となり既存 13 から常に上書き可）
-val baseVersionCode = 14
+val baseVersionCode = 15
 
 android {
     namespace = "app.auralis"; compileSdk = 36
-    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = baseVersionCode; versionName = "0.5.1-beta"
+    defaultConfig { applicationId = "io.github.mahirugame.auralis"; minSdk = 28; testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"; targetSdk = 36; versionCode = baseVersionCode; versionName = "0.5.2-beta"
         // 注意: AGP では ndk.abiFilters と splits.abi を同時指定できないため排他にする
         if (!enableAbiSplit) {
             ndk { abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64") }

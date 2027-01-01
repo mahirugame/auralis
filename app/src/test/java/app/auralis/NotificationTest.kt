@@ -22,18 +22,40 @@ class NotificationTest {
     }
     @Test fun oldApiKeyIsNotRestored() { assertEquals(false, Logic.restorable("driveKey")); assertEquals(true, Logic.restorable("cap")) }
     @Test fun dismissedNotificationRepostGuard() {
-        // 再生中・曲あり・非停止中なら即再表示
+        // 再生中・曲あり・非停止中なら再表示
         assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
-        // ×完全停止中(stopping / suppressed)は再表示しない
+        // 一時停止中でも × 押下前（非停止・非抑止・曲あり）なら再表示を維持
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        // ×完全停止中(stopping / suppressed)は再生中・一時停止中とも再表示しない
         assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = true, suppressed = false, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = true, suppressed = false, playing = false, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
         assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = true, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
-        // 一時停止中・曲なしは再表示しない
-        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = true, playing = false, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = true, suppressed = true, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 0L))
+        // 曲なしは再生状態にかかわらず再表示しない
         assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = false, nowMs = 5_000L, lastRepostMs = 0L))
-        // 1秒以内の連続消去はループ再表示を防止
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = false, nowMs = 5_000L, lastRepostMs = 0L))
+        // minIntervalMs (既定1秒) 以内の連続消去は再生中・一時停止中ともループ再表示を防止
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 5_000L, lastRepostMs = 5_000L))
         assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 5_999L, lastRepostMs = 5_000L))
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 5_999L, lastRepostMs = 5_000L))
         assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 6_000L, lastRepostMs = 5_000L))
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 6_000L, lastRepostMs = 5_000L))
+        // カスタム minIntervalMs 境界
+        assertEquals(false, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 7_499L, lastRepostMs = 5_000L, minIntervalMs = 2_500L))
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 7_500L, lastRepostMs = 5_000L, minIntervalMs = 2_500L))
+        // 初回（lastRepostMs=0）は nowMs が小さくても再表示可
+        assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = false, hasMedia = true, nowMs = 50L, lastRepostMs = 0L))
         // 時計巻き戻り時は固着せず再表示できる
         assertEquals(true, Logic.shouldRepostDismissedNotification(stopping = false, suppressed = false, playing = true, hasMedia = true, nowMs = 100L, lastRepostMs = 5_000L))
+        // 遅延時間定数が仕様範囲（150〜300ms）内
+        assertEquals(true, Logic.DISMISS_REPOST_DELAY_MS in 150L..300L)
+    }
+    @Test fun dismissBroadcastReceiverGuard() {
+        assertEquals(true, Logic.shouldAllowDismissBroadcast(running = true, stopping = false, suppressed = false))
+        assertEquals(false, Logic.shouldAllowDismissBroadcast(running = false, stopping = false, suppressed = false))
+        assertEquals(false, Logic.shouldAllowDismissBroadcast(running = true, stopping = true, suppressed = false))
+        assertEquals(false, Logic.shouldAllowDismissBroadcast(running = true, stopping = false, suppressed = true))
+        assertEquals(false, Logic.shouldAllowDismissBroadcast(running = true, stopping = true, suppressed = true))
     }
 }

@@ -84,16 +84,20 @@ class PlaybackNotification(private val ctx: Context, private val wanted: () -> B
     private val nextAction = fgService(4, Intent(NEXT))
     private val prevAction = fgService(5, Intent(PREV))
     private val stopAction = service(6, Intent(STOP))
-    // 再生中のスワイプ消去検知用。完全停止中の遅延配信で FGS 例外を起こさないよう getService を使う
-    private val deleteAction = service(7, Intent(DISMISSED))
+    // スワイプ消去検知用。Android 14〜16 の getService 制限を避けるため軽量 BroadcastReceiver を使う
+    private val deleteAction = PendingIntent.getBroadcast(
+        ctx,
+        7,
+        Intent(DISMISSED).setClass(ctx, NotificationDismissReceiver::class.java),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+    )
     private val seeks = List(SEEK_PARTS.size) { i -> service(100 + i, Intent(SEEK).putExtra("at", Logic.seekPart(i, SEEK_PARTS.size))) }
     private fun service(code: Int, i: Intent) = PendingIntent.getService(ctx, code, i.setClass(ctx, PlaybackService::class.java),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun fgService(code: Int, i: Intent): PendingIntent {
         val intent = i.setClass(ctx, PlaybackService::class.java)
         val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-        return if (Build.VERSION.SDK_INT >= 26) PendingIntent.getForegroundService(ctx, code, intent, flags)
-        else PendingIntent.getService(ctx, code, intent, flags)
+        return PendingIntent.getForegroundService(ctx, code, intent, flags)
     }
 
     private fun ensureChannel() {
