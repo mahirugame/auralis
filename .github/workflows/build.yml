@@ -90,23 +90,56 @@ jobs:
           KS_SIZE=$(wc -c < "$KS_PATH" | tr -d ' ')
           echo "Keystore decoded to RUNNER_TEMP (${KS_SIZE} bytes)."
 
-          if ! keytool -list -keystore "$KS_PATH" -storepass:env KEY_STORE_PASSWORD -alias "$KEY_ALIAS" >"$KT_LOG" 2>&1; then
-            reason="unable to open keystore or read alias"
-            if grep -qiE 'password was incorrect|keystore integrity check failed|Keystore was tampered with' "$KT_LOG"; then
-              reason="store password rejected or keystore corrupted (check KEY_STORE_PASSWORD / SIGNING_KEY)"
-            elif grep -qiE 'does not exist' "$KT_LOG"; then
-              reason="alias specified by KEY_ALIAS was not found in keystore"
-            elif grep -qiE 'Invalid keystore format|Unrecognized keystore format|DerInputStream|not a JKS|not a PKCS12' "$KT_LOG"; then
-              reason="decoded file is not a recognized JKS/PKCS12 keystore format"
+          TRIMMED_ALIAS=$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+          HAS_OUTER_WS="no"
+          if [ "$KEY_ALIAS" != "$TRIMMED_ALIAS" ]; then
+            HAS_OUTER_WS="yes"
+          fi
+          RAW_ALIAS_LEN=${#KEY_ALIAS}
+          TRIMMED_ALIAS_LEN=${#TRIMMED_ALIAS}
+          USE_TRIMMED="false"
+
+          if ! LC_ALL=C keytool -list -keystore "$KS_PATH" -storepass:env KEY_STORE_PASSWORD -alias "$KEY_ALIAS" >"$KT_LOG" 2>&1; then
+            if grep -qiE 'does not exist' "$KT_LOG" && [ "$HAS_OUTER_WS" = "yes" ] && [ -n "$TRIMMED_ALIAS" ] && LC_ALL=C keytool -list -keystore "$KS_PATH" -storepass:env KEY_STORE_PASSWORD -alias "$TRIMMED_ALIAS" >"$KT_LOG" 2>&1; then
+              USE_TRIMMED="true"
+              echo "::notice::KEY_ALIAS contained leading/trailing whitespace or newline; trimmed value matched keystore entry."
+            else
+              reason="unable to open keystore or read alias"
+              extra=""
+              if grep -qiE 'password was incorrect|keystore integrity check failed|Keystore was tampered with' "$KT_LOG"; then
+                reason="store password rejected or keystore corrupted (check KEY_STORE_PASSWORD / SIGNING_KEY)"
+              elif grep -qiE 'does not exist' "$KT_LOG"; then
+                reason="alias specified by KEY_ALIAS was not found in keystore"
+                KT_LIST="$RUNNER_TEMP/keytool_list.log"
+                if LC_ALL=C keytool -list -keystore "$KS_PATH" -storepass:env KEY_STORE_PASSWORD >"$KT_LIST" 2>&1; then
+                  KS_TYPE=$(sed -n 's/^Keystore type:[[:space:]]*//p' "$KT_LIST" | head -n1 | tr -d '\r')
+                  ENTRY_COUNT=$(grep -cE ', (PrivateKeyEntry|trustedCertEntry|SecretKeyEntry),$' "$KT_LIST" || true)
+                  PRIV_COUNT=$(grep -cE ', PrivateKeyEntry,$' "$KT_LIST" || true)
+                  CASE_MATCH="no"
+                  TARGET_LC=$(printf '%s' "$TRIMMED_ALIAS" | tr '[:upper:]' '[:lower:]')
+                  while IFS= read -r alias_line; do
+                    cand_lc=$(printf '%s' "$alias_line" | tr '[:upper:]' '[:lower:]')
+                    if [ "$cand_lc" = "$TARGET_LC" ]; then
+                      CASE_MATCH="yes"
+                      break
+                    fi
+                  done < <(sed -n 's/^\(.*\), \(PrivateKeyEntry\|trustedCertEntry\|SecretKeyEntry\),$/\1/p' "$KT_LIST")
+                  extra=" (keystore_type=${KS_TYPE:-unknown}, entries=${ENTRY_COUNT}, private_keys=${PRIV_COUNT}, raw_alias_len=${RAW_ALIAS_LEN}, trimmed_alias_len=${TRIMMED_ALIAS_LEN}, has_outer_ws=${HAS_OUTER_WS}, case_insensitive_match=${CASE_MATCH})"
+                fi
+                rm -f "$KT_LIST"
+              elif grep -qiE 'Invalid keystore format|Unrecognized keystore format|DerInputStream|not a JKS|not a PKCS12' "$KT_LOG"; then
+                reason="decoded file is not a recognized JKS/PKCS12 keystore format"
+              fi
+              rm -f "$KT_LOG" "$KS_PATH"
+              echo "::error::Keystore verification failed: ${reason}${extra}"
+              exit 1
             fi
-            rm -f "$KT_LOG" "$KS_PATH"
-            echo "::error::Keystore verification failed: $reason"
-            exit 1
           fi
           rm -f "$KT_LOG"
           echo "Keystore format, store password, and alias check passed."
 
           echo "store_path=$KS_PATH" >> "$GITHUB_OUTPUT"
+          echo "use_trimmed_alias=$USE_TRIMMED" >> "$GITHUB_OUTPUT"
           echo "has_signing=true" >> "$GITHUB_OUTPUT"
 
       - name: Build signed universal release APK
@@ -116,9 +149,14 @@ jobs:
           MSETTINGS_RELEASE_STORE_PASSWORD: ${{ secrets.KEY_STORE_PASSWORD }}
           MSETTINGS_RELEASE_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           MSETTINGS_RELEASE_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          USE_TRIMMED_ALIAS: ${{ steps.prepare_signing.outputs.use_trimmed_alias }}
         run: |
           set +x
           set -euo pipefail
+          if [ "$USE_TRIMMED_ALIAS" = "true" ]; then
+            MSETTINGS_RELEASE_KEY_ALIAS=$(printf '%s' "$MSETTINGS_RELEASE_KEY_ALIAS" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            export MSETTINGS_RELEASE_KEY_ALIAS
+          fi
           ./gradlew assembleRelease -PabiSplit=false -PreleaseStrict=true
 
       - name: Verify APK, certificate SHA-256, and generate SHA256SUMS.txt
